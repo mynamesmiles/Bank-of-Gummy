@@ -1,0 +1,276 @@
+{
+  "entities": {
+    "Family": {
+      "title": "Family",
+      "description": "Household account root owned by the signed-in parent.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "parentDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "currencyName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "parentPin": { "type": "string", "maxLength": 6, "pattern": "^$|^[0-9]{4,6}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "parentDisplayName", "currencyName", "parentPin", "createdAt", "updatedAt"]
+    },
+    "ChildProfile": {
+      "title": "ChildProfile",
+      "description": "A child belonging to the family with one Gummy Coin balance and a Goodness score.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarColor": { "type": "string", "enum": ["emerald", "coral", "indigo", "amber", "teal", "plum"] },
+        "age": { "type": "integer" },
+        "coinBalance": { "type": "integer" },
+        "goodnessScore": { "type": "integer" },
+        "allowanceAmount": { "type": "integer" },
+        "allowanceDay": { "type": "string", "enum": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] },
+        "nextAllowanceDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "goalTitle": { "type": "string", "maxLength": 80 },
+        "goalTargetCoins": { "type": "integer" },
+        "goalShopItemId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "name", "avatarColor", "age", "coinBalance", "goodnessScore",
+        "allowanceAmount", "allowanceDay", "nextAllowanceDate",
+        "goalTitle", "goalTargetCoins", "goalShopItemId", "createdAt", "updatedAt"
+      ]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Immutable Gummy Coin ledger entry for a child.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "character": { "type": "string", "enum": ["banker", "shopkeeper", "judge"] },
+        "type": { "type": "string", "enum": ["allowance", "job", "bill", "savings_deposit", "savings_maturity", "shop_purchase", "adjustment"] },
+        "amountCoins": { "type": "integer" },
+        "balanceAfter": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "childId", "character", "type", "amountCoins", "balanceAfter", "title", "note", "createdAt"]
+    },
+    "GummyJob": {
+      "title": "GummyJob",
+      "description": "Chore or responsibility assigned to a child.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "rewardCoins": { "type": "integer" },
+        "dueDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["open", "submitted", "approved", "returned"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "childId", "title", "description", "rewardCoins", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "MiniBill": {
+      "title": "MiniBill",
+      "description": "Simulated recurring responsibility expense for a child.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "amountCoins": { "type": "integer" },
+        "cadence": { "type": "string", "enum": ["Weekly", "Monthly"] },
+        "nextDueDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "childId", "title", "amountCoins", "cadence", "nextDueDate", "active", "createdAt", "updatedAt"]
+    },
+    "StarSaving": {
+      "title": "StarSaving",
+      "description": "Fixed-term Gummy Coin savings deposit rewarding patience.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "principalCoins": { "type": "integer" },
+        "baseRatePercent": { "type": "integer" },
+        "goodnessBonusPercent": { "type": "integer" },
+        "termDays": { "type": "integer" },
+        "startDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "maturesDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["active", "matured", "withdrawn_early"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "childId", "label", "principalCoins", "baseRatePercent",
+        "goodnessBonusPercent", "termDays", "startDate", "maturesDate", "status",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "ShopItem": {
+      "title": "ShopItem",
+      "description": "Catalog reward in the Gummy Shop.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 200 },
+        "category": { "type": "string", "enum": ["Toy", "Treat", "Experience", "Family Time"] },
+        "basePriceCoins": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "description", "category", "basePriceCoins", "active", "createdAt", "updatedAt"]
+    },
+    "ShopRequest": {
+      "title": "ShopRequest",
+      "description": "Child request to buy a Shop item or pitch a new wish.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shopItemId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Toy", "Treat", "Experience", "Family Time"] },
+        "quotedPriceCoins": { "type": "integer" },
+        "discountPercent": { "type": "integer" },
+        "wishNote": { "type": "string", "maxLength": 220 },
+        "status": { "type": "string", "enum": ["pending", "approved", "declined"] },
+        "decisionNote": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "childId", "shopItemId", "title", "category",
+        "quotedPriceCoins", "discountPercent", "wishNote", "status", "decisionNote",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "Adventure": {
+      "title": "Adventure",
+      "description": "Weekly suggestion for a free family activity.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "scheduledDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "favoriteChildIds": { "type": "array", "description": "Bounded list (max 12) of child IDs who favorited this activity." },
+        "status": { "type": "string", "enum": ["upcoming", "done"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "description", "scheduledDate", "favoriteChildIds", "status", "createdAt", "updatedAt"]
+    },
+    "Commitment": {
+      "title": "Commitment",
+      "description": "Simple promise between parents and children.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "promisedBy": { "type": "string", "enum": ["parent", "child"] },
+        "dueDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["active", "kept", "needs_talk"] },
+        "note": { "type": "string", "maxLength": 220 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "childId", "title", "promisedBy", "dueDate", "status", "note", "createdAt", "updatedAt"]
+    },
+    "FairnessConcern": {
+      "title": "FairnessConcern",
+      "description": "Concern raised by a child about fairness, broken promises, or parental accountability.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["Unfairness", "Broken Promise", "Accountability", "Consequence"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "details": { "type": "string", "maxLength": 400 },
+        "status": { "type": "string", "enum": ["open", "heard", "resolved"] },
+        "resolutionNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "childId", "kind", "title", "details", "status", "resolutionNote", "createdAt", "updatedAt"]
+    },
+    "GoodnessEvent": {
+      "title": "GoodnessEvent",
+      "description": "Immutable record of kindness, honesty, helpfulness, responsibility, or restorative consequence affecting Goodness score.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Kindness", "Honesty", "Helpfulness", "Responsibility", "Consequence"] },
+        "delta": { "type": "integer" },
+        "scoreAfter": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "childId", "category", "delta", "scoreAfter", "title", "note", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/families/{familyId}": {
+      "schema": { "$ref": "Family" },
+      "description": "Family household root documents."
+    },
+    "/families/{familyId}/children/{childId}": {
+      "schema": { "$ref": "ChildProfile" },
+      "description": "Children inside a family."
+    },
+    "/families/{familyId}/transactions/{txId}": {
+      "schema": { "$ref": "Transaction" },
+      "description": "Immutable coin transaction history for children in the family."
+    },
+    "/families/{familyId}/jobs/{jobId}": {
+      "schema": { "$ref": "GummyJob" },
+      "description": "Chores and responsibilities assigned to children."
+    },
+    "/families/{familyId}/bills/{billId}": {
+      "schema": { "$ref": "MiniBill" },
+      "description": "Recurring simulated expenses."
+    },
+    "/families/{familyId}/savings/{savingId}": {
+      "schema": { "$ref": "StarSaving" },
+      "description": "Fixed-term Star Savings deposits."
+    },
+    "/families/{familyId}/shopItems/{itemId}": {
+      "schema": { "$ref": "ShopItem" },
+      "description": "Rewards catalogue run by the Gummy Shopkeeper."
+    },
+    "/families/{familyId}/shopRequests/{reqId}": {
+      "schema": { "$ref": "ShopRequest" },
+      "description": "Purchase and custom wish requests."
+    },
+    "/families/{familyId}/adventures/{advId}": {
+      "schema": { "$ref": "Adventure" },
+      "description": "Weekly free family activity suggestions."
+    },
+    "/families/{familyId}/commitments/{commId}": {
+      "schema": { "$ref": "Commitment" },
+      "description": "Simple promises between parents and children."
+    },
+    "/families/{familyId}/concerns/{concernId}": {
+      "schema": { "$ref": "FairnessConcern" },
+      "description": "Fairness, broken promise, and accountability concerns."
+    },
+    "/families/{familyId}/goodnessEvents/{eventId}": {
+      "schema": { "$ref": "GoodnessEvent" },
+      "description": "Immutable Gummy Goodness adjustments."
+    }
+  }
+}

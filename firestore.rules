@@ -1,0 +1,560 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalId(id) {
+      return id is string && id.size() <= 128 && id.matches('^$|^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidIntRange(v, minVal, maxVal) {
+      return v is int && v >= minVal && v <= maxVal;
+    }
+
+    function isOwnerField(data) {
+      return data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid;
+    }
+
+    function isFamilyOwner(familyId) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/families/$(familyId))
+        && get(/databases/$(database)/documents/families/$(familyId)).data.ownerId == request.auth.uid;
+    }
+
+    function childExists(familyId, childId) {
+      return exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId));
+    }
+
+    // --- Entity Validation Blueprints (exact sync with firebase-blueprint.json) ---
+    function isValidFamily(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'parentPin', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'parentPin', 'createdAt', 'updatedAt'])
+        && isOwnerField(data)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.parentDisplayName is string && data.parentDisplayName.size() >= 1 && data.parentDisplayName.size() <= 60
+        && data.currencyName is string && data.currencyName.size() >= 1 && data.currencyName.size() <= 24
+        && data.parentPin is string && data.parentPin.size() <= 6 && data.parentPin.matches('^$|^[0-9]{4,6}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChild(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'avatarColor', 'age', 'coinBalance', 'goodnessScore',
+          'allowanceAmount', 'allowanceDay', 'nextAllowanceDate',
+          'goalTitle', 'goalTargetCoins', 'goalShopItemId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'avatarColor', 'age', 'coinBalance', 'goodnessScore',
+          'allowanceAmount', 'allowanceDay', 'nextAllowanceDate',
+          'goalTitle', 'goalTargetCoins', 'goalShopItemId', 'createdAt', 'updatedAt'
+        ])
+        && isOwnerField(data)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+        && data.avatarColor in ['emerald', 'coral', 'indigo', 'amber', 'teal', 'plum']
+        && isValidIntRange(data.age, 1, 21)
+        && isValidIntRange(data.coinBalance, 0, 1000000)
+        && isValidIntRange(data.goodnessScore, 0, 100)
+        && isValidIntRange(data.allowanceAmount, 0, 10000)
+        && data.allowanceDay in ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+        && isValidDateStr(data.nextAllowanceDate)
+        && data.goalTitle is string && data.goalTitle.size() <= 80
+        && isValidIntRange(data.goalTargetCoins, 0, 1000000)
+        && isValidOptionalId(data.goalShopItemId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['ownerId', 'childId', 'character', 'type', 'amountCoins', 'balanceAfter', 'title', 'note', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'childId', 'character', 'type', 'amountCoins', 'balanceAfter', 'title', 'note', 'createdAt'])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.character in ['banker', 'shopkeeper', 'judge']
+        && data.type in ['allowance', 'job', 'bill', 'savings_deposit', 'savings_maturity', 'shop_purchase', 'adjustment']
+        && isValidIntRange(data.amountCoins, -1000000, 1000000)
+        && isValidIntRange(data.balanceAfter, 0, 1000000)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.note is string && data.note.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidJob(data) {
+      return data.keys().hasAll(['ownerId', 'childId', 'title', 'description', 'rewardCoins', 'dueDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'childId', 'title', 'description', 'rewardCoins', 'dueDate', 'status', 'createdAt', 'updatedAt'])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() <= 240
+        && isValidIntRange(data.rewardCoins, 0, 100000)
+        && isValidDateStr(data.dueDate)
+        && data.status in ['open', 'submitted', 'approved', 'returned']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBill(data) {
+      return data.keys().hasAll(['ownerId', 'childId', 'title', 'amountCoins', 'cadence', 'nextDueDate', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'childId', 'title', 'amountCoins', 'cadence', 'nextDueDate', 'active', 'createdAt', 'updatedAt'])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && isValidIntRange(data.amountCoins, 0, 100000)
+        && data.cadence in ['Weekly', 'Monthly']
+        && isValidDateStr(data.nextDueDate)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSaving(data) {
+      return data.keys().hasAll([
+          'ownerId', 'childId', 'label', 'principalCoins', 'baseRatePercent',
+          'goodnessBonusPercent', 'termDays', 'startDate', 'maturesDate', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'label', 'principalCoins', 'baseRatePercent',
+          'goodnessBonusPercent', 'termDays', 'startDate', 'maturesDate', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && isValidIntRange(data.principalCoins, 1, 1000000)
+        && isValidIntRange(data.baseRatePercent, 0, 50)
+        && isValidIntRange(data.goodnessBonusPercent, 0, 30)
+        && isValidIntRange(data.termDays, 1, 365)
+        && isValidDateStr(data.startDate)
+        && isValidDateStr(data.maturesDate)
+        && data.status in ['active', 'matured', 'withdrawn_early']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShopItem(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'description', 'category', 'basePriceCoins', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'description', 'category', 'basePriceCoins', 'active', 'createdAt', 'updatedAt'])
+        && isOwnerField(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() <= 200
+        && data.category in ['Toy', 'Treat', 'Experience', 'Family Time']
+        && isValidIntRange(data.basePriceCoins, 1, 1000000)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShopRequest(data) {
+      return data.keys().hasAll([
+          'ownerId', 'childId', 'shopItemId', 'title', 'category',
+          'quotedPriceCoins', 'discountPercent', 'wishNote', 'status', 'decisionNote',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'shopItemId', 'title', 'category',
+          'quotedPriceCoins', 'discountPercent', 'wishNote', 'status', 'decisionNote',
+          'createdAt', 'updatedAt'
+        ])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && isValidOptionalId(data.shopItemId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.category in ['Toy', 'Treat', 'Experience', 'Family Time']
+        && isValidIntRange(data.quotedPriceCoins, 0, 1000000)
+        && isValidIntRange(data.discountPercent, 0, 50)
+        && data.wishNote is string && data.wishNote.size() <= 220
+        && data.status in ['pending', 'approved', 'declined']
+        && data.decisionNote is string && data.decisionNote.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFavoriteList(arr) {
+      return arr is list
+        && arr.size() <= 12
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 128 && arr[0].matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
+    function isValidAdventure(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'description', 'scheduledDate', 'favoriteChildIds', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'description', 'scheduledDate', 'favoriteChildIds', 'status', 'createdAt', 'updatedAt'])
+        && isOwnerField(data)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && data.description is string && data.description.size() <= 240
+        && isValidDateStr(data.scheduledDate)
+        && isValidFavoriteList(data.favoriteChildIds)
+        && data.status in ['upcoming', 'done']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommitment(data) {
+      return data.keys().hasAll(['ownerId', 'childId', 'title', 'promisedBy', 'dueDate', 'status', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'childId', 'title', 'promisedBy', 'dueDate', 'status', 'note', 'createdAt', 'updatedAt'])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.promisedBy in ['parent', 'child']
+        && isValidDateStr(data.dueDate)
+        && data.status in ['active', 'kept', 'needs_talk']
+        && data.note is string && data.note.size() <= 220
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConcern(data) {
+      return data.keys().hasAll(['ownerId', 'childId', 'kind', 'title', 'details', 'status', 'resolutionNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'childId', 'kind', 'title', 'details', 'status', 'resolutionNote', 'createdAt', 'updatedAt'])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.kind in ['Unfairness', 'Broken Promise', 'Accountability', 'Consequence']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.details is string && data.details.size() <= 400
+        && data.status in ['open', 'heard', 'resolved']
+        && data.resolutionNote is string && data.resolutionNote.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoodnessEvent(data) {
+      return data.keys().hasAll(['ownerId', 'childId', 'category', 'delta', 'scoreAfter', 'title', 'note', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'childId', 'category', 'delta', 'scoreAfter', 'title', 'note', 'createdAt'])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.category in ['Kindness', 'Honesty', 'Helpfulness', 'Responsibility', 'Consequence']
+        && isValidIntRange(data.delta, -20, 20)
+        && isValidIntRange(data.scoreAfter, 0, 100)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.note is string && data.note.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    // --- Family Root ---
+    match /families/{familyId} {
+      allow get: if isVerified() && isValidId(familyId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(familyId)
+        && isValidFamily(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(familyId)
+        && isValidFamily(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentDisplayName', 'currencyName', 'parentPin', 'updatedAt']);
+      allow delete: if false;
+
+      // --- Children ---
+      match /children/{childId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(childId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(childId)
+          && isValidChild(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(childId)
+          && isValidChild(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && (
+            // Action: Update Profile & Allowance Settings
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarColor', 'age', 'allowanceAmount', 'allowanceDay', 'nextAllowanceDate', 'updatedAt'])
+            // Action: Update Balance (coins)
+            || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'nextAllowanceDate', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'updatedAt'])
+            // Action: Update Goodness Score
+            || incoming().diff(existing()).affectedKeys().hasOnly(['goodnessScore', 'updatedAt'])
+            // Action: Update Current Goal
+            || incoming().diff(existing()).affectedKeys().hasOnly(['goalTitle', 'goalTargetCoins', 'goalShopItemId', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(childId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+      }
+
+      // --- Immutable Transactions Ledger ---
+      match /transactions/{txId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(txId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(txId)
+          && isValidTransaction(incoming())
+          && incoming().createdAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update, delete: if false;
+      }
+
+      // --- Gummy Jobs ---
+      match /jobs/{jobId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(jobId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(jobId)
+          && isValidJob(incoming())
+          && incoming().status == 'open'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(jobId)
+          && isValidJob(incoming())
+          && existing().ownerId == request.auth.uid
+          && existing().status != 'approved'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && (
+            // Action: Child submits or parent returns/approves
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            // Action: Parent edits or delegates job
+            || (childExists(familyId, incoming().childId) && incoming().diff(existing()).affectedKeys().hasOnly(['childId', 'title', 'description', 'rewardCoins', 'dueDate', 'updatedAt']))
+          );
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(jobId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+      }
+
+      // --- Mini-Bills ---
+      match /bills/{billId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(billId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(billId)
+          && isValidBill(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(billId)
+          && isValidBill(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && (
+            // Action: Pay bill (advance next due date)
+            incoming().diff(existing()).affectedKeys().hasOnly(['nextDueDate', 'updatedAt'])
+            // Action: Edit or toggle bill
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amountCoins', 'cadence', 'nextDueDate', 'active', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(billId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+      }
+
+      // --- Star Savings ---
+      match /savings/{savingId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(savingId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(savingId)
+          && isValidSaving(incoming())
+          && incoming().status == 'active'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(savingId)
+          && isValidSaving(incoming())
+          && existing().ownerId == request.auth.uid
+          && existing().status == 'active'
+          && incoming().ownerId == existing().ownerId
+          && incoming().childId == existing().childId
+          && incoming().principalCoins == existing().principalCoins
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && incoming().status in ['matured', 'withdrawn_early']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // --- Gummy Shop Catalogue ---
+      match /shopItems/{itemId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(itemId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(itemId)
+          && isValidShopItem(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(itemId)
+          && isValidShopItem(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'basePriceCoins', 'active', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(itemId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+      }
+
+      // --- Shop Purchase & Wish Requests ---
+      match /shopRequests/{reqId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(reqId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(reqId)
+          && isValidShopRequest(incoming())
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(reqId)
+          && isValidShopRequest(incoming())
+          && existing().ownerId == request.auth.uid
+          && existing().status == 'pending'
+          && incoming().ownerId == existing().ownerId
+          && incoming().childId == existing().childId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && (
+            // Action: Parent approves or declines (optionally pricing a custom wish)
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'quotedPriceCoins', 'discountPercent', 'decisionNote', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(reqId) && existing().ownerId == request.auth.uid && existing().status == 'pending' && isFamilyOwner(familyId);
+      }
+
+      // --- Gummy Adventures (Free Weekly Family Activities) ---
+      match /adventures/{advId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(advId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(advId)
+          && isValidAdventure(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(advId)
+          && isValidAdventure(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && (
+            // Action: Toggle favorite
+            incoming().diff(existing()).affectedKeys().hasOnly(['favoriteChildIds', 'updatedAt'])
+            // Action: Edit or mark done
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'scheduledDate', 'status', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(advId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+      }
+
+      // --- Family Commitments ---
+      match /commitments/{commId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(commId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(commId)
+          && isValidCommitment(incoming())
+          && incoming().status == 'active'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(commId)
+          && isValidCommitment(incoming())
+          && existing().ownerId == request.auth.uid
+          && existing().status != 'kept'
+          && incoming().ownerId == existing().ownerId
+          && incoming().childId == existing().childId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'dueDate', 'title', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(familyId) && isValidId(commId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+      }
+
+      // --- Fairness Concerns (Gummy Judge) ---
+      match /concerns/{concernId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(concernId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(concernId)
+          && isValidConcern(incoming())
+          && incoming().status == 'open'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(concernId)
+          && isValidConcern(incoming())
+          && existing().ownerId == request.auth.uid
+          && existing().status != 'resolved'
+          && incoming().ownerId == existing().ownerId
+          && incoming().childId == existing().childId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // --- Immutable Gummy Goodness Log ---
+      match /goodnessEvents/{eventId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(eventId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(eventId)
+          && isValidGoodnessEvent(incoming())
+          && incoming().createdAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update, delete: if false;
+      }
+    }
+  }
+}

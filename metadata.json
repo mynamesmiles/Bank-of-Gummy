@@ -1,0 +1,6 @@
+{
+  "name": "The Bank of Gummy",
+  "description": "A playful family bank that teaches children about money, saving, responsibility, kindness and fairness with the Gummy Banker, Shopkeeper, and Judge.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
