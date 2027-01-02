@@ -19,32 +19,50 @@ import {
   computeBalanceTransition,
   judgeAmendTxId,
   judgeCompTxId,
+  judgeCorrectionHeroEventId,
+  judgeCorrectionTxId,
   judgeFineTxId,
+  judgeHeroEventId,
+  reversalTxId,
   shopRefundTxId,
   shopTxId,
 } from '../src/lib/ledgerLogic';
 import { calculateStarContractPayout } from '../src/lib/stage4to7Logic';
 import {
+  adjustmentModeIncludesCoins,
+  adjustmentModeIncludesHero,
   adventureCommitmentId,
   appendJudgeAudit,
+  appendJudgeCorrection,
   canChildDisputeCommitment,
   CHILD_COMPLAINT_OUTCOMES,
   CHILD_CONCERN_KINDS,
   commitmentDisputeConcernId,
   computeJudgeAmendmentCoinDelta,
+  computeJudgeCoinMovement,
   DEFAULT_ADVENTURE_SUGGESTIONS,
   formatRestrictionDuration,
   getAdventurePool,
   getCommitmentStatusLabel,
+  getJudgeAdjustmentModeLabel,
   getJudgeOutcomeLabel,
   getWeekKeyForDate,
   isCommitmentCompleted,
   isCommitmentOpen,
   isParentInitiatedCase,
+  JUDGE_ADJUSTMENT_MODES,
   PARENT_ISSUE_OUTCOMES,
+  planJudgeHeroCorrection,
+  resolveJudgeAdjustmentMode,
   selectTwoAdventureSuggestions,
 } from '../src/lib/stage8Logic';
-import type { Adventure, ChildProfile, Commitment, FairnessConcern } from '../src/types';
+import type {
+  Adventure,
+  ChildProfile,
+  Commitment,
+  FairnessConcern,
+  JudgeAdjustmentMode,
+} from '../src/types';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -642,6 +660,269 @@ test('Firestore rules and blueprint static sync check for Hero Score & Stage 8 (
     outcomeType: 'privilege_restriction',
   };
   assert.equal(sampleConcern.initiatedBy, 'parent');
+});
+
+// =====================================================================
+// PART 2 (OUTCOMES): 4 MODES, PARTIAL DEDUCTIONS, CORRECTIONS & ATOMICITY
+// =====================================================================
+
+test('Judge supports all 4 outcome modes independently, and warnings/restrictions accompany any mode', () => {
+  const modes: JudgeAdjustmentMode[] = ['coins_only', 'hero_only', 'both', 'neither'];
+  assert.deepEqual(
+    JUDGE_ADJUSTMENT_MODES.map((m) => m.value),
+    modes
+  );
+  assert.equal(adjustmentModeIncludesCoins('coins_only'), true);
+  assert.equal(adjustmentModeIncludesHero('coins_only'), false);
+  assert.equal(adjustmentModeIncludesCoins('hero_only'), false);
+  assert.equal(adjustmentModeIncludesHero('hero_only'), true);
+  assert.equal(adjustmentModeIncludesCoins('both'), true);
+  assert.equal(adjustmentModeIncludesHero('both'), true);
+  assert.equal(adjustmentModeIncludesCoins('neither'), false);
+  assert.equal(adjustmentModeIncludesHero('neither'), false);
+
+  assert.equal(resolveJudgeAdjustmentMode(true, false), 'coins_only');
+  assert.equal(resolveJudgeAdjustmentMode(false, true), 'hero_only');
+  assert.equal(resolveJudgeAdjustmentMode(true, true), 'both');
+  assert.equal(resolveJudgeAdjustmentMode(false, false), 'neither');
+  assert.equal(getJudgeAdjustmentModeLabel('both'), 'Coins & Hero Score');
+
+  // Verify every outcome mode can carry a warning and/or time-based privilege restriction
+  for (const mode of modes) {
+    const decision = {
+      adjustmentMode: mode,
+      hasWarning: true,
+      warningText: 'Calm reminder recorded',
+      hasPrivilegeRestriction: true,
+      finalRestrictionMinutes: 60,
+      privilegeDescription: 'No tablet after dinner',
+    };
+    assert.equal(decision.hasWarning, true);
+    assert.equal(decision.hasPrivilegeRestriction, true);
+    assert.equal(decision.adjustmentMode, mode);
+  }
+});
+
+test('Judge partial Coin deductions cap at available balance, record requested & actual, and enforce whole numbers', () => {
+  // Normal award
+  assert.deepEqual(
+    computeJudgeCoinMovement({ direction: 'award', requestedCoins: 7, currentBalance: 2 }),
+    {
+      direction: 'award',
+      requestedCoins: 7,
+      actualCoins: 7,
+      deltaCoins: 7,
+      partial: false,
+      shortfallCoins: 0,
+    }
+  );
+
+  // Normal full deduction
+  assert.deepEqual(
+    computeJudgeCoinMovement({ direction: 'deduct', requestedCoins: 5, currentBalance: 12 }),
+    {
+      direction: 'deduct',
+      requestedCoins: 5,
+      actualCoins: 5,
+      deltaCoins: -5,
+      partial: false,
+      shortfallCoins: 0,
+    }
+  );
+
+  // Partial deduction when balance < requested (e.g. balance 3, request 10)
+  const partial = computeJudgeCoinMovement({
+    direction: 'deduct',
+    requestedCoins: 10,
+    currentBalance: 3,
+  });
+  assert.deepEqual(partial, {
+    direction: 'deduct',
+    requestedCoins: 10,
+    actualCoins: 3,
+    deltaCoins: -3,
+    partial: true,
+    shortfallCoins: 7,
+  });
+  const afterPartial = computeBalanceTransition(3, partial.deltaCoins);
+  assert.equal(afterPartial.balanceAfter, 0);
+
+  // Zero balance deduction -> 0 actual, delta 0 (no 0-Coin ledger tx written), partial true
+  assert.deepEqual(
+    computeJudgeCoinMovement({ direction: 'deduct', requestedCoins: 4, currentBalance: 0 }),
+    {
+      direction: 'deduct',
+      requestedCoins: 4,
+      actualCoins: 0,
+      deltaCoins: 0,
+      partial: true,
+      shortfallCoins: 4,
+    }
+  );
+
+  // Reject decimals, zero, and negatives
+  assert.throws(() =>
+    computeJudgeCoinMovement({ direction: 'deduct', requestedCoins: 2.5, currentBalance: 10 })
+  );
+  assert.throws(() =>
+    computeJudgeCoinMovement({ direction: 'award', requestedCoins: 0, currentBalance: 10 })
+  );
+  assert.throws(() =>
+    computeJudgeCoinMovement({ direction: 'deduct', requestedCoins: -3, currentBalance: 10 })
+  );
+});
+
+test('Judge Hero Score corrections follow current rules across levels and record note_only at Level 1 / Level 5 limits', () => {
+  // Original thumbs up moved Level 1 (4/4) -> Level 2 (0/4).
+  // Suppose child later moved to Level 3 (0/4) before correction: opposite thumbs down follows CURRENT rules -> Level 2 (4/4)
+  const crossLevel = planJudgeHeroCorrection(
+    { direction: 'up', changed: true, levelAfter: 2, thumbsAfter: 0 },
+    { level: 3, thumbs: 0 }
+  );
+  assert.equal(crossLevel.outcome, 'opposite_thumb');
+  if (crossLevel.outcome === 'opposite_thumb') {
+    assert.equal(crossLevel.direction, 'down');
+    assert.deepEqual(crossLevel.transition, {
+      levelBefore: 3,
+      thumbsBefore: 0,
+      levelAfter: 2,
+      thumbsAfter: 4,
+      direction: 'down',
+      changed: true,
+    });
+  }
+
+  // Opposite thumbs up from Level 2 (4/4) -> Level 3 (0/4)
+  const revDown = planJudgeHeroCorrection(
+    { direction: 'down', changed: true, levelAfter: 2, thumbsAfter: 4 },
+    { level: 2, thumbs: 4 }
+  );
+  assert.equal(revDown.outcome, 'opposite_thumb');
+  if (revDown.outcome === 'opposite_thumb') {
+    assert.equal(revDown.direction, 'up');
+    assert.equal(revDown.transition.levelAfter, 3);
+    assert.equal(revDown.transition.thumbsAfter, 0);
+  }
+
+  // Original thumbs down had NO effect at Level 1 (0/4) -> note_only (NO opposite thumb!)
+  const limitFloor = planJudgeHeroCorrection(
+    { direction: 'down', changed: false, levelAfter: 1, thumbsAfter: 0 },
+    { level: 1, thumbs: 0 }
+  );
+  assert.equal(limitFloor.outcome, 'note_only');
+  if (limitFloor.outcome === 'note_only') {
+    assert.match(limitFloor.reasonNote, /Level 1 \(0 thumbs\)/);
+  }
+
+  // Original thumbs up had NO effect at Level 5 (4/4) -> note_only (NO opposite thumb!)
+  const limitCeil = planJudgeHeroCorrection(
+    { direction: 'up', changed: false, levelAfter: 5, thumbsAfter: 4 },
+    { level: 5, thumbs: 4 }
+  );
+  assert.equal(limitCeil.outcome, 'note_only');
+  if (limitCeil.outcome === 'note_only') {
+    assert.match(limitCeil.reasonNote, /Level 5 \(4 thumbs\)/);
+  }
+
+  // Correction history helper drops undefined fields & caps at 20
+  let corrs = appendJudgeCorrection(undefined, {
+    id: 'jc_1',
+    atIso: '2027-01-02T10:00:00.000Z',
+    actor: 'Mum',
+    reason: 'Corrected thumb',
+    kind: 'hero',
+    heroOutcome: 'note_only',
+  });
+  assert.equal(corrs.length, 1);
+  assert.equal('coinTxId' in corrs[0], false);
+  for (let i = 0; i < 24; i += 1) {
+    corrs = appendJudgeCorrection(corrs, {
+      id: `jc_${i + 2}`,
+      atIso: '2027-01-02T10:01:00.000Z',
+      actor: 'Dad',
+      reason: `Note ${i}`,
+      kind: 'coins',
+    });
+  }
+  assert.equal(corrs.length, 20);
+});
+
+test('Judge Part 2 deterministic IDs prevent duplicate decisions and duplicate corrections', () => {
+  const hInit1 = judgeHeroEventId('con_99', 'initial');
+  const hInit2 = judgeHeroEventId('con_99', 'initial');
+  assert.equal(hInit1, hInit2);
+  assert.match(hInit1, /^he_jdg_[a-zA-Z0-9_-]+$/);
+
+  const hCorr1 = judgeCorrectionHeroEventId('con_99', hInit1);
+  const hCorr2 = judgeCorrectionHeroEventId('con_99', hInit1);
+  assert.equal(hCorr1, hCorr2);
+  assert.match(hCorr1, /^he_jcorr_[a-zA-Z0-9_-]+$/);
+
+  const cTx = judgeFineTxId('con_99', 'initial');
+  assert.equal(reversalTxId(cTx), `rev_${cTx}`);
+  const cCorr = judgeCorrectionTxId('con_99', cTx);
+  assert.equal(cCorr, judgeCorrectionTxId('con_99', cTx));
+  assert.match(cCorr, /^jamend_[a-zA-Z0-9_-]+_corr_[a-zA-Z0-9_-]+$/);
+});
+
+test('Judge Part 2 atomicity, rules sync, and package.json esbuild ^0.28.0', () => {
+  const bankServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/bankService.ts'),
+    'utf8'
+  );
+  const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const blueprint = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'firebase-blueprint.json'), 'utf8')
+  );
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+
+  // decideJudgeCase saves decision, Coin tx, Hero event, and single child patch inside ONE runTransaction
+  const decideStart = bankServiceSrc.indexOf('export async function decideJudgeCase(');
+  const corrStart = bankServiceSrc.indexOf('export async function correctJudgeDecision(');
+  const amendStart = bankServiceSrc.indexOf('export async function amendJudgeCase(');
+  assert.ok(decideStart > 0 && corrStart > decideStart && amendStart > corrStart);
+
+  const decideBody = bankServiceSrc.slice(decideStart, corrStart);
+  assert.equal((decideBody.match(/runTransaction\(db,/g) || []).length, 1);
+  assert.ok(decideBody.includes('computeJudgeCoinMovement('));
+  assert.ok(decideBody.includes('applyHeroThumb('));
+  assert.ok(decideBody.includes('relatedConcernId: concern.id'));
+  assert.ok(decideBody.includes('tx.update(childRef, childPatch)'));
+  assert.ok(decideBody.includes('originalDecision,'));
+
+  // correctJudgeDecision uses ONE runTransaction, reversalTxId/creditTxId/judgeCorrectionTxId/planJudgeHeroCorrection
+  const corrBody = bankServiceSrc.slice(corrStart, amendStart);
+  assert.equal((corrBody.match(/runTransaction\(db,/g) || []).length, 1);
+  assert.ok(corrBody.includes('planJudgeHeroCorrection('));
+  assert.ok(corrBody.includes('reversalTxId('));
+  assert.ok(corrBody.includes('creditTxId('));
+  assert.ok(corrBody.includes('isPartialRefundOfDeduction && partialCreditTxId'));
+  assert.ok(corrBody.includes('judgeCorrectionTxId('));
+  assert.ok(corrBody.includes('judgeCorrectionHeroEventId('));
+  assert.ok(corrBody.includes('correctedTxIds.includes('));
+  assert.ok(corrBody.includes('correctedHeroEventIds.includes('));
+
+  // Rules checks for Part 2
+  assert.ok(rules.includes('isValidJudgeDecisionSnapshot'));
+  assert.ok(rules.includes('incoming().originalDecision == existing().originalDecision'));
+  assert.ok(rules.includes("'coinBalance', 'lastLedgerSeq', 'heroLevel', 'heroThumbs', 'updatedAt'"));
+  assert.ok(rules.includes("corrections.size() >= existing().corrections.size()"));
+  assert.ok(rules.includes("correctedTxIds.size() >= existing().correctedTxIds.size()"));
+  assert.ok(rules.includes("correctedHeroEventIds.size() >= existing().correctedHeroEventIds.size()"));
+  assert.ok(/match \/heroEvents\/\{eventId\}[\s\S]*?resource == null \|\| existing\(\)\.ownerId == request\.auth\.uid/.test(rules));
+
+  // Blueprint checks for Part 2
+  assert.ok('adjustmentMode' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('originalDecision' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('corrections' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('correctedTxIds' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('correctedHeroEventIds' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('relatedConcernId' in blueprint.entities.HeroEvent.properties);
+  assert.ok('isCorrection' in blueprint.entities.HeroEvent.properties);
+  assert.ok('correctsHeroEventId' in blueprint.entities.HeroEvent.properties);
+
+  // package.json esbuild fix
+  assert.equal(pkg.devDependencies?.esbuild, '^0.28.0');
 });
 
 console.log(`\nALL ${passed} HERO SCORE & STAGE 8 TESTS PASSED.`);

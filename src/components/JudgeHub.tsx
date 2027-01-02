@@ -14,6 +14,7 @@ import {
   CHILD_CONCERN_KINDS,
   formatRestrictionDuration,
   getCommitmentStatusLabel,
+  getJudgeAdjustmentModeLabel,
   getJudgeOutcomeLabel,
   isCommitmentCompleted,
   isParentInitiatedCase,
@@ -458,35 +459,105 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                         </div>
                       )}
 
-                      {c.status === 'resolved' && (
-                        <div className="p-3.5 rounded-xl bg-[#F9F8F5] border border-[#E5E1D8] space-y-1 text-xs">
-                          <p className="font-semibold text-[#1F2320]">
-                            Decision: {getJudgeOutcomeLabel(c.outcomeType)}
-                            {c.decidedBy ? ` (by ${c.decidedBy})` : ''}
-                          </p>
-                          {c.outcomeType === 'coin_deduction' && typeof c.finalFineCoins === 'number' && (
-                            <p className="text-[#B8424D] tabular-nums">
-                              Deducted {c.finalFineCoins} {currencyName}
-                              {typeof c.suggestedFineCoins === 'number' &&
-                              typeof c.originalFineCoins === 'number' &&
-                              c.originalFineCoins !== c.finalFineCoins
-                                ? ` (originally proposed ${c.originalFineCoins}; previous suggestion was ${c.suggestedFineCoins})`
-                                : ''}
+                      {c.status === 'resolved' && (() => {
+                        const orig = c.originalDecision;
+                        const coinDir = orig?.coinDirection || c.coinDirection;
+                        const reqCoins = orig?.requestedCoins ?? c.requestedCoins;
+                        const actCoins = orig?.actualCoins ?? c.actualCoins;
+                        const isPartial = Boolean(orig?.coinPartial ?? c.coinPartial);
+                        const heroDir = orig?.heroDirection || c.heroDirection;
+                        const showWarning = Boolean(c.hasWarning || orig?.hasWarning);
+                        const showRest = Boolean(
+                          c.hasPrivilegeRestriction ||
+                          orig?.hasPrivilegeRestriction ||
+                          (c.finalRestrictionMinutes || 0) > 0
+                        );
+                        const corrList = Array.isArray(c.corrections) ? c.corrections : [];
+                        return (
+                          <div className="p-3.5 rounded-xl bg-[#F9F8F5] border border-[#E5E1D8] space-y-1 text-xs">
+                            <p className="font-semibold text-[#1F2320]">
+                              Decision: {getJudgeOutcomeLabel(c.outcomeType)}
+                              {c.adjustmentMode ? ` · ${getJudgeAdjustmentModeLabel(c.adjustmentMode)}` : ''}
+                              {c.decidedBy ? ` (by ${c.decidedBy})` : ''}
                             </p>
-                          )}
-                          {c.outcomeType === 'privilege_restriction' && (
-                            <p className="text-[#9F6313]">
-                              Privilege record: {formatRestrictionDuration(c.finalRestrictionMinutes)}
-                              {c.privilegeDescription ? ` — ${c.privilegeDescription}` : ''} (record only; does not lock devices)
-                            </p>
-                          )}
-                          {(c.decisionReason || c.resolutionNote) && (
-                            <p className="text-[#5B615C]">
-                              Reason: {c.decisionReason || c.resolutionNote}
-                            </p>
-                          )}
-                        </div>
-                      )}
+                            {coinDir && typeof actCoins === 'number' && (
+                              <p
+                                className={`tabular-nums ${
+                                  coinDir === 'award' ? 'text-[#1B6F50]' : 'text-[#B8424D]'
+                                }`}
+                              >
+                                {coinDir === 'award' ? 'Awarded' : 'Deducted'} {actCoins} {currencyName}
+                                {isPartial && typeof reqCoins === 'number'
+                                  ? ` (requested ${reqCoins}; took only what was available)`
+                                  : ''}
+                                {(orig?.coinReason || c.coinReason)
+                                  ? ` — ${orig?.coinReason || c.coinReason}`
+                                  : ''}
+                              </p>
+                            )}
+                            {!coinDir && c.outcomeType === 'coin_deduction' && typeof c.finalFineCoins === 'number' && (
+                              <p className="text-[#B8424D] tabular-nums">
+                                Deducted {c.finalFineCoins} {currencyName}
+                                {typeof c.suggestedFineCoins === 'number' &&
+                                typeof c.originalFineCoins === 'number' &&
+                                c.originalFineCoins !== c.finalFineCoins
+                                  ? ` (originally proposed ${c.originalFineCoins}; previous suggestion was ${c.suggestedFineCoins})`
+                                  : ''}
+                              </p>
+                            )}
+                            {heroDir && (
+                              <p className={heroDir === 'up' ? 'text-[#1B6F50]' : 'text-[#B8424D]'}>
+                                Hero Score: {heroDir === 'up' ? 'Thumbs up' : 'Thumbs down'}
+                                {(orig?.heroChanged ?? c.heroChanged) === false
+                                  ? ' (already at your track limit — unchanged)'
+                                  : ''}
+                                {(orig?.heroReason || c.heroReason)
+                                  ? ` — ${orig?.heroReason || c.heroReason}`
+                                  : ''}
+                              </p>
+                            )}
+                            {showWarning && (
+                              <p className="text-[#9F6313]">
+                                Warning: {c.warningText || orig?.warningText || 'Reminder recorded'}
+                              </p>
+                            )}
+                            {showRest && (
+                              <p className="text-[#9F6313]">
+                                Privilege record: {formatRestrictionDuration(c.finalRestrictionMinutes || orig?.finalRestrictionMinutes)}
+                                {(c.privilegeDescription || orig?.privilegeDescription)
+                                  ? ` — ${c.privilegeDescription || orig?.privilegeDescription}`
+                                  : ''}{' '}
+                                (record only; does not lock devices)
+                              </p>
+                            )}
+                            {(c.decisionReason || c.resolutionNote) && (
+                              <p className="text-[#5B615C]">
+                                Reason: {c.decisionReason || c.resolutionNote}
+                              </p>
+                            )}
+                            {corrList.length > 0 && (
+                              <div className="pt-1.5 mt-1.5 border-t border-[#E5E1D8] space-y-0.5 text-[11px] text-[#5B615C]">
+                                <p className="font-semibold text-[#1F2320]">Corrections:</p>
+                                {corrList.map((corr) => (
+                                  <p key={corr.id}>
+                                    {corr.kind === 'coins' || corr.kind === 'both'
+                                      ? `Coins ${corr.coinDirection === 'award' ? '+' : '-'}${corr.actualCoins ?? 0}${
+                                          corr.coinPartial ? ` (requested ${corr.requestedCoins})` : ''
+                                        }${corr.kind === 'both' ? ' · ' : ''}`
+                                      : ''}
+                                    {corr.kind === 'hero' || corr.kind === 'both'
+                                      ? corr.heroOutcome === 'note_only'
+                                        ? 'Hero note recorded (no change at limit)'
+                                        : `Hero ${corr.heroDirection === 'up' ? 'thumbs up' : 'thumbs down'}`
+                                      : ''}{' '}
+                                    — {corr.reason}
+                                  </p>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {Array.isArray(c.auditTrail) && c.auditTrail.length > 0 && (
                         <details className="text-[11px] text-[#7A807A]">
@@ -616,26 +687,76 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                         {c.issueDate ? ` · ${formatShortDate(c.issueDate)}` : ''}
                       </p>
                       <p className="text-sm text-[#5B615C]">{c.details}</p>
-                      {c.outcomeType && (
-                        <div className="mt-1.5 px-3 py-2 rounded-lg bg-[#F9F8F5] border border-[#E5E1D8] text-xs space-y-0.5">
-                          <p className="font-semibold text-[#1F2320]">
-                            Parent response: {getJudgeOutcomeLabel(c.outcomeType)}
-                            {c.decidedBy ? ` (${c.decidedBy})` : ''}
-                          </p>
-                          {c.outcomeType === 'coin_compensation' &&
-                            typeof c.compensationCoins === 'number' &&
-                            c.compensationCoins > 0 && (
-                              <p className="text-[#1B6F50] tabular-nums">
-                                +{c.compensationCoins} {currencyName} added to your ledger
+                      {(c.outcomeType || c.adjustmentMode) && (() => {
+                        const orig = c.originalDecision;
+                        const coinDir = orig?.coinDirection || c.coinDirection;
+                        const actCoins = orig?.actualCoins ?? c.actualCoins;
+                        const reqCoins = orig?.requestedCoins ?? c.requestedCoins;
+                        const isPartial = Boolean(orig?.coinPartial ?? c.coinPartial);
+                        const heroDir = orig?.heroDirection || c.heroDirection;
+                        const showWarning = Boolean(c.hasWarning || orig?.hasWarning);
+                        const showRest = Boolean(
+                          c.hasPrivilegeRestriction ||
+                          orig?.hasPrivilegeRestriction ||
+                          (c.finalRestrictionMinutes || 0) > 0
+                        );
+                        return (
+                          <div className="mt-1.5 px-3 py-2 rounded-lg bg-[#F9F8F5] border border-[#E5E1D8] text-xs space-y-0.5">
+                            <p className="font-semibold text-[#1F2320]">
+                              Parent response: {getJudgeOutcomeLabel(c.outcomeType)}
+                              {c.adjustmentMode ? ` · ${getJudgeAdjustmentModeLabel(c.adjustmentMode)}` : ''}
+                              {c.decidedBy ? ` (${c.decidedBy})` : ''}
+                            </p>
+                            {coinDir && typeof actCoins === 'number' && (
+                              <p
+                                className={`tabular-nums ${
+                                  coinDir === 'award' ? 'text-[#1B6F50]' : 'text-[#B8424D]'
+                                }`}
+                              >
+                                {coinDir === 'award' ? '+' : '-'}{actCoins} {currencyName}
+                                {isPartial && typeof reqCoins === 'number'
+                                  ? ` (requested ${reqCoins}; took only what was available)`
+                                  : ''}
                               </p>
                             )}
-                          {(c.decisionReason || c.resolutionNote) && (
-                            <p className="text-[#5B615C]">
-                              {c.decisionReason || c.resolutionNote}
-                            </p>
-                          )}
-                        </div>
-                      )}
+                            {!coinDir &&
+                              c.outcomeType === 'coin_compensation' &&
+                              typeof c.compensationCoins === 'number' &&
+                              c.compensationCoins > 0 && (
+                                <p className="text-[#1B6F50] tabular-nums">
+                                  +{c.compensationCoins} {currencyName} added to your ledger
+                                </p>
+                              )}
+                            {heroDir && (
+                              <p className={heroDir === 'up' ? 'text-[#1B6F50]' : 'text-[#B8424D]'}>
+                                Hero Score: {heroDir === 'up' ? 'Thumbs up' : 'Thumbs down'}
+                                {(orig?.heroChanged ?? c.heroChanged) === false
+                                  ? ' (at limit — unchanged)'
+                                  : ''}
+                              </p>
+                            )}
+                            {showWarning && (
+                              <p className="text-[#9F6313]">
+                                Warning: {c.warningText || orig?.warningText || 'Reminder recorded'}
+                              </p>
+                            )}
+                            {showRest && (
+                              <p className="text-[#9F6313]">
+                                Privilege record: {formatRestrictionDuration(c.finalRestrictionMinutes || orig?.finalRestrictionMinutes)}
+                                {(c.privilegeDescription || orig?.privilegeDescription)
+                                  ? ` — ${c.privilegeDescription || orig?.privilegeDescription}`
+                                  : ''}{' '}
+                                (record only; does not lock devices)
+                              </p>
+                            )}
+                            {(c.decisionReason || c.resolutionNote) && (
+                              <p className="text-[#5B615C]">
+                                {c.decisionReason || c.resolutionNote}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {!c.outcomeType && c.resolutionNote && (
                         <p className="text-xs text-[#1F2320] pt-1">
                           Resolution: {c.resolutionNote}
@@ -747,6 +868,8 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                           <p className="text-sm font-semibold text-[#1F2320]">{ev.reason}</p>
                           <p className="text-xs text-[#5B615C] mt-0.5">
                             {changeText}
+                            {ev.relatedConcernId ? ' · From Gummy Judge' : ''}
+                            {ev.isCorrection ? ' · Correction' : ''}
                             {ev.recordedDate ? ` · ${formatShortDate(ev.recordedDate)}` : ''}
                             {ev.recordedBy ? ` · Recorded by ${ev.recordedBy}` : ''}
                           </p>

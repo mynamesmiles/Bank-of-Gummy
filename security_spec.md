@@ -31,10 +31,14 @@
    - `families.heroShopDiscounts` validates fixed integer Coin discounts (`0..100000`) for keys `'1'..'5'`.
    - `transactions` and `shopRequests` optionally store locked `originalPriceCoins`, `discountCoins`, `finalPriceCoins` (`0..1000000`). Pre-paid `shopRequests` (`deductedCoins > 0`) cannot have their locked price fields altered on update.
    - Numerical Goodness bonuses and reductions are removed from Jobs, Star Savings, Shop, and Judge. Hero Score affects only Shop discounts.
-10. **Stage 8 Gummy Judge & Family Commitment invariants**:
+10. **Stage 8 Gummy Judge & Family Commitment invariants (Part 2 Outcomes & Corrections)**:
    - `concerns` are never deletable (`allow delete: if false;`).
-   - Parents may decide open cases and edit/amend resolved cases (including child complaints); `auditTrail` is bounded (`<= 20`) and cannot shrink on update (`incoming.auditTrail.size() >= existing.auditTrail.size()` unless already at cap 20).
-   - Judge fines, compensations, and amendment Coin adjustments use deterministic transaction IDs (`jfine_`, `jcomp_`, `jamend_`) inside atomic `runTransaction` ledger calls, blocking negative Coin balances.
+   - Each final decision chooses one `adjustmentMode`: `'coins_only' | 'hero_only' | 'both' | 'neither'`, while warnings and time-based privilege restrictions (record only) can accompany any mode.
+   - Decision, Coin movement (capped at available balance on deduction, recording both `requestedCoins` and `actualCoins`), and Hero Score thumb (`applyHeroThumb` + `heroEvents` linked via `relatedConcernId`) save in one atomic `runTransaction` so they all succeed or all fail.
+   - Once written, `originalDecision` is immutable in Firestore rules (`incoming().originalDecision == existing().originalDecision`).
+   - Corrections never edit or delete original decisions, Coin transactions, or Hero events; they append to `corrections` / `correctedTxIds` / `correctedHeroEventIds` (cannot shrink when `< 20`) and write new linked immutable `transactions` (`rev_`, `cred_`, `jamend_`) and/or `heroEvents` (`he_jcorr_`). If an original thumb had no effect at a limit (`changed == false`), a correction note is recorded instead.
+   - Deterministic IDs (`jfine_*_initial`, `jcomp_*_initial`, `he_jdg_*_initial`, `rev_*`, `jamend_*_corr_*`, `he_jcorr_*`) prevent duplicate decisions and duplicate corrections.
+   - Parents may amend warnings, privilege restrictions, explanations, and follow-up records without altering `originalDecision`; `auditTrail` is bounded (`<= 20`) and cannot shrink on update (`incoming.auditTrail.size() >= existing.auditTrail.size()` unless already at cap 20).
    - `commitments` support statuses `awaiting_response`, `scheduled`, `completed`, `postponed`, `cancelled` (plus legacy `active`, `kept`, `needs_talk`), dual parent/child confirmation, and child disputes even after a parent marks a commitment completed (via deterministic `con_disp_<commitmentId>` concern IDs).
    - `families.weeklyAdventureOffer` validates shape and bounded 2-item `optionIds`; confirming a day creates a deterministic `com_adv_<weekKey>_<childId>_<adventureId>` commitment to prevent duplicates.
 11. Terminal states remain locked for financial records:

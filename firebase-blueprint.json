@@ -329,6 +329,21 @@
             "coin_compensation", "privilege_treat", "family_time", "declined_with_explanation"
           ]
         },
+        "adjustmentMode": { "type": "string", "enum": ["coins_only", "hero_only", "both", "neither"] },
+        "hasWarning": { "type": "boolean" },
+        "warningText": { "type": "string", "maxLength": 200 },
+        "hasPrivilegeRestriction": { "type": "boolean" },
+        "coinDirection": { "type": "string", "enum": ["award", "deduct"] },
+        "requestedCoins": { "type": "integer" },
+        "actualCoins": { "type": "integer" },
+        "coinPartial": { "type": "boolean" },
+        "coinReason": { "type": "string", "maxLength": 200 },
+        "coinTxId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "heroDirection": { "type": "string", "enum": ["up", "down"] },
+        "heroReason": { "type": "string", "maxLength": 120 },
+        "heroEventId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "heroChanged": { "type": "boolean" },
+        "originalDecision": { "type": "object", "description": "Immutable snapshot of the initial confirmed Judge decision." },
         "originalFineCoins": { "type": "integer" },
         "suggestedFineCoins": { "type": "integer" },
         "finalFineCoins": { "type": "integer" },
@@ -343,6 +358,10 @@
         "decidedBy": { "type": "string", "maxLength": 80 },
         "decidedAtIso": { "type": "string", "maxLength": 40 },
         "linkedTxIds": { "type": "array", "description": "Bounded list (max 20) of linked immutable ledger transaction IDs." },
+        "linkedHeroEventIds": { "type": "array", "description": "Bounded list (max 20) of linked immutable Hero Score event IDs." },
+        "correctedTxIds": { "type": "array", "description": "Bounded append-only list (max 20) of original Coin tx IDs already corrected once." },
+        "correctedHeroEventIds": { "type": "array", "description": "Bounded append-only list (max 20) of original Hero event IDs already corrected once." },
+        "corrections": { "type": "array", "description": "Bounded append-only list (max 20) of Judge correction entries." },
         "auditTrail": { "type": "array", "description": "Bounded append-only list (max 20) of Judge case audit entries." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -389,6 +408,10 @@
         "changed": { "type": "boolean" },
         "recordedBy": { "type": "string", "maxLength": 80 },
         "recordedDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "relatedConcernId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "isCorrection": { "type": "boolean" },
+        "correctsHeroEventId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "correctionNote": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [

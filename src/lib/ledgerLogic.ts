@@ -168,6 +168,15 @@ export const judgeCompTxId = (caseId: string, actionKey = 'initial'): string =>
 export const judgeAmendTxId = (caseId: string, actionKey: string): string =>
   `jamend_${sanitizeIdSegment(caseId, 50)}_${sanitizeIdSegment(actionKey, 58)}`;
 
+export const judgeCorrectionTxId = (caseId: string, targetTxId: string): string =>
+  `jamend_${sanitizeIdSegment(caseId, 44)}_corr_${sanitizeIdSegment(targetTxId, 58)}`;
+
+export const judgeHeroEventId = (caseId: string, actionKey = 'initial'): string =>
+  `he_jdg_${sanitizeIdSegment(caseId, 50)}_${sanitizeIdSegment(actionKey, 56)}`;
+
+export const judgeCorrectionHeroEventId = (caseId: string, targetHeroEventId: string): string =>
+  `he_jcorr_${sanitizeIdSegment(caseId, 42)}_${sanitizeIdSegment(targetHeroEventId, 60)}`;
+
 export interface CoinValidationResult {
   ok: boolean;
   value: number;

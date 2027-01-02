@@ -416,14 +416,75 @@ export interface Commitment {
   updatedAt?: Timestamp | null;
 }
 
+export type JudgeAdjustmentMode = 'coins_only' | 'hero_only' | 'both' | 'neither';
+export type JudgeCoinDirection = 'award' | 'deduct';
+
 export interface JudgeAuditEntry {
   atIso: string;
   actor: string;
-  action: 'created' | 'child_response' | 'child_responded' | 'status_changed' | 'decided' | 'amended';
+  action:
+    | 'created'
+    | 'child_response'
+    | 'child_responded'
+    | 'status_changed'
+    | 'decided'
+    | 'amended'
+    | 'corrected';
   summary: string;
   outcomeType?: JudgeOutcomeType;
   coinDelta?: number;
   txId?: string;
+}
+
+export interface JudgeDecisionSnapshot {
+  decidedAtIso: string;
+  decidedBy: string;
+  outcomeType: JudgeOutcomeType;
+  adjustmentMode: JudgeAdjustmentMode;
+  decisionReason: string;
+  hasWarning: boolean;
+  warningText?: string;
+  hasPrivilegeRestriction: boolean;
+  privilegeDescription?: string;
+  finalRestrictionMinutes?: number;
+  coinDirection?: JudgeCoinDirection;
+  requestedCoins?: number;
+  actualCoins?: number;
+  coinPartial?: boolean;
+  coinReason?: string;
+  coinTxId?: string;
+  heroDirection?: HeroThumbDirection;
+  heroReason?: string;
+  heroEventId?: string;
+  heroLevelBefore?: HeroLevel;
+  heroThumbsBefore?: number;
+  heroLevelAfter?: HeroLevel;
+  heroThumbsAfter?: number;
+  heroChanged?: boolean;
+}
+
+export interface JudgeCorrectionEntry {
+  id: string;
+  atIso: string;
+  actor: string;
+  reason: string;
+  kind: 'coins' | 'hero' | 'both';
+  targetTxId?: string;
+  coinTxId?: string;
+  coinDirection?: JudgeCoinDirection;
+  requestedCoins?: number;
+  actualCoins?: number;
+  coinPartial?: boolean;
+  targetHeroEventId?: string;
+  heroOutcome?: 'opposite_thumb' | 'note_only';
+  heroDirection?: HeroThumbDirection;
+  heroEventId?: string;
+  heroLevelBefore?: HeroLevel;
+  heroThumbsBefore?: number;
+  heroLevelAfter?: HeroLevel;
+  heroThumbsAfter?: number;
+  heroChanged?: boolean;
+  note?: string;
 }
 
 export interface FairnessConcern {
@@ -443,6 +504,21 @@ export interface FairnessConcern {
   childResponse?: string;
   childRespondedAtIso?: string;
   outcomeType?: JudgeOutcomeType;
+  adjustmentMode?: JudgeAdjustmentMode;
+  hasWarning?: boolean;
+  warningText?: string;
+  hasPrivilegeRestriction?: boolean;
+  coinDirection?: JudgeCoinDirection;
+  requestedCoins?: number;
+  actualCoins?: number;
+  coinPartial?: boolean;
+  coinReason?: string;
+  coinTxId?: string;
+  heroDirection?: HeroThumbDirection;
+  heroReason?: string;
+  heroEventId?: string;
+  heroChanged?: boolean;
+  originalDecision?: JudgeDecisionSnapshot;
   originalFineCoins?: number;
   suggestedFineCoins?: number;
   finalFineCoins?: number;
@@ -457,6 +533,10 @@ export interface FairnessConcern {
   decidedBy?: string;
   decidedAtIso?: string;
   linkedTxIds?: string[];
+  linkedHeroEventIds?: string[];
+  correctedTxIds?: string[];
+  correctedHeroEventIds?: string[];
+  corrections?: JudgeCorrectionEntry[];
   auditTrail?: JudgeAuditEntry[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -493,6 +573,10 @@ export interface HeroEvent {
   changed: boolean;
   recordedBy: string;
   recordedDate: string;
+  relatedConcernId?: string;
+  isCorrection?: boolean;
+  correctsHeroEventId?: string;
+  correctionNote?: string;
   createdAt?: Timestamp | null;
 }
 

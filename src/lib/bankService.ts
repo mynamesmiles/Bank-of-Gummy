@@ -45,7 +45,10 @@ import {
   jobTxId,
   judgeAmendTxId,
   judgeCompTxId,
+  judgeCorrectionHeroEventId,
+  judgeCorrectionTxId,
   judgeFineTxId,
+  judgeHeroEventId,
   nextLedgerSequence,
   openingTxId,
   reversalTxId,
@@ -64,14 +67,20 @@ import {
   serializeHeroShopDiscountsForFirestore,
 } from './heroScore';
 import {
+  adjustmentModeIncludesCoins,
+  adjustmentModeIncludesHero,
   adventureCommitmentId,
   appendJudgeAudit,
+  appendJudgeCorrection,
   commitmentDisputeConcernId,
   computeJudgeAmendmentCoinDelta,
+  computeJudgeCoinMovement,
   DEFAULT_ADVENTURE_SUGGESTIONS,
+  getJudgeAdjustmentModeLabel,
   getJudgeOutcomeLabel,
   getWeekKeyForDate,
   isParentInitiatedCase,
+  planJudgeHeroCorrection,
   selectTwoAdventureSuggestions,
 } from './stage8Logic';
 import {
@@ -112,6 +121,7 @@ import {
   FairnessConcern,
   Family,
   FamilyParent,
+  HeroEvent,
   HeroLevel,
   HeroShopDiscounts,
   HeroThumbDirection,
@@ -119,7 +129,10 @@ import {
   JobRecurrenceType,
   JobSeriesState,
   JobStatus,
+  JudgeAdjustmentMode,
   JudgeAuditEntry,
+  JudgeCoinDirection,
+  JudgeDecisionSnapshot,
   JudgeOutcomeType,
   MiniBill,
   PinCredential,
@@ -4100,21 +4113,52 @@ export interface JudgeDecisionInput {
   decisionReason: string;
   decidedBy: string;
   actionKey: string;
-  /** Parent-issue fine fields (original vs Goodness-suggested vs explicitly confirmed final) */
-  originalFineCoins?: number;
-  finalFineCoins?: number;
-  /** Parent-issue privilege restriction fields (record only; never pretends to lock devices) */
+  /** Part 2 explicit outcome mode: Coins only, Hero Score only, both, or neither. */
+  adjustmentMode?: JudgeAdjustmentMode;
+  /** Independent warning record (can accompany any outcome mode). */
+  hasWarning?: boolean;
+  warningText?: string;
+  /** Independent time-based privilege restriction record (record only; never locks devices). */
+  hasPrivilegeRestriction?: boolean;
   originalRestrictionMinutes?: number;
   finalRestrictionMinutes?: number;
   privilegeDescription?: string;
-  /** Child-concern small Coin compensation */
+  /** Whole-number Coin movement (award or deduct) with reason. */
+  coinDirection?: JudgeCoinDirection;
+  requestedCoins?: number;
+  coinReason?: string;
+  /** Legacy fine/compensation fields retained for backwards compatibility with older callers. */
+  originalFineCoins?: number;
+  finalFineCoins?: number;
   compensationCoins?: number;
+  /** Single Hero Score thumb linked to this Judge case (uses Part 1 applyHeroThumb & heroEvents). */
+  heroDirection?: HeroThumbDirection;
+  heroReason?: string;
+  heroDate?: string;
+}
+
+function inferLegacyAdjustmentMode(
+  parentCase: boolean,
+  input: JudgeDecisionInput
+): JudgeAdjustmentMode {
+  if (input.adjustmentMode) return input.adjustmentMode;
+  if (parentCase && input.outcomeType === 'coin_deduction') return 'coins_only';
+  if (!parentCase && input.outcomeType === 'coin_compensation') return 'coins_only';
+  return 'neither';
+}
+
+function parseWholeCoinsStrict(raw: number | undefined, label: string): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 1 || raw > 100000) {
+    throw new LedgerValidationError(`Enter a whole-number ${label} between 1 and 100,000 Coins.`);
+  }
+  return raw;
 }
 
 /**
  * Parent records the final decision on a Gummy Judge case (either a parent-raised issue
- * or a child-raised concern). Coin deductions/compensations execute atomically through
- * the existing immutable ledger and never allow a negative Coin balance.
+ * or a child-raised concern). The decision, Coin movement (with partial deduction capping
+ * so balance never goes below 0), and Hero Score thumb save in ONE atomic transaction
+ * so they all succeed or all fail. Each case can only be decided once.
  */
 export async function decideJudgeCase(
   familyId: string,
@@ -4122,135 +4166,280 @@ export async function decideJudgeCase(
   concern: FairnessConcern,
   child: ChildProfile,
   input: JudgeDecisionInput
-): Promise<{ txId: string | null; balanceAfter: number | null }> {
+): Promise<{
+  txId: string | null;
+  heroEventId: string | null;
+  balanceAfter: number | null;
+  requestedCoins: number;
+  actualCoins: number;
+  coinPartial: boolean;
+  heroChanged: boolean | null;
+}> {
   const cleanReason = clampStr(input.decisionReason, 300);
   if (!cleanReason) {
     throw new LedgerValidationError('Please record a clear reason for this Judge decision.');
   }
   const actor = cleanAuthBy(input.decidedBy);
-  const actionKey = input.actionKey?.trim() || createActionKey('jdg');
   const parentCase = isParentInitiatedCase(concern);
+  const adjustmentMode = inferLegacyAdjustmentMode(parentCase, input);
+  const includeCoins = adjustmentModeIncludesCoins(adjustmentMode);
+  const includeHero = adjustmentModeIncludesHero(adjustmentMode);
 
-  const fineCoins =
-    parentCase && input.outcomeType === 'coin_deduction'
-      ? clampInt(input.finalFineCoins ?? 0, 0, 100000)
-      : 0;
-  const origFineCoins =
-    parentCase && input.outcomeType === 'coin_deduction'
-      ? clampInt(input.originalFineCoins ?? fineCoins, 0, 100000)
-      : 0;
-  const restMinutes =
-    parentCase && input.outcomeType === 'privilege_restriction'
-      ? clampInt(input.finalRestrictionMinutes ?? 0, 0, 43200)
-      : 0;
-  const origRestMinutes =
-    parentCase && input.outcomeType === 'privilege_restriction'
-      ? clampInt(input.originalRestrictionMinutes ?? restMinutes, 0, 43200)
-      : 0;
-  const compCoins =
-    !parentCase && input.outcomeType === 'coin_compensation'
-      ? clampInt(input.compensationCoins ?? 0, 0, 100000)
-      : 0;
+  const hasWarning =
+    typeof input.hasWarning === 'boolean'
+      ? input.hasWarning
+      : input.outcomeType === 'warning';
+  const cleanWarningText = hasWarning ? clampStr(input.warningText || cleanReason, 200) : '';
 
-  if (parentCase && input.outcomeType === 'coin_deduction' && fineCoins <= 0) {
-    throw new LedgerValidationError('Enter a whole-number Coin deduction of at least 1 Coin.');
+  const rawRestMinutes =
+    typeof input.finalRestrictionMinutes === 'number' && Number.isFinite(input.finalRestrictionMinutes)
+      ? Math.max(0, Math.round(input.finalRestrictionMinutes))
+      : 0;
+  const hasPrivilegeRestriction =
+    typeof input.hasPrivilegeRestriction === 'boolean'
+      ? input.hasPrivilegeRestriction
+      : input.outcomeType === 'privilege_restriction' && rawRestMinutes > 0;
+  const restMinutes = hasPrivilegeRestriction ? clampInt(rawRestMinutes, 0, 43200) : 0;
+  const origRestMinutes = hasPrivilegeRestriction
+    ? clampInt(input.originalRestrictionMinutes ?? restMinutes, 0, 43200)
+    : 0;
+  const cleanPrivilegeDesc = hasPrivilegeRestriction
+    ? clampStr(input.privilegeDescription || '', 160)
+    : '';
+  if (hasPrivilegeRestriction && restMinutes <= 0) {
+    throw new LedgerValidationError('Enter a restriction duration of at least 1 minute, or untick privilege restriction.');
   }
-  if (!parentCase && input.outcomeType === 'coin_compensation' && compCoins <= 0) {
-    throw new LedgerValidationError('Enter a whole-number Coin compensation of at least 1 Coin.');
+
+  let coinDirection: JudgeCoinDirection = parentCase ? 'deduct' : 'award';
+  let requestedCoins = 0;
+  let cleanCoinReason = '';
+  if (includeCoins) {
+    coinDirection =
+      input.coinDirection || (parentCase ? 'deduct' : 'award');
+    const rawCoins =
+      input.requestedCoins !== undefined
+        ? input.requestedCoins
+        : coinDirection === 'deduct'
+        ? input.finalFineCoins
+        : input.compensationCoins;
+    requestedCoins = parseWholeCoinsStrict(rawCoins, coinDirection === 'deduct' ? 'Coin deduction' : 'Coin award');
+    cleanCoinReason = clampStr(input.coinReason || '', 200);
+    if (!cleanCoinReason) {
+      throw new LedgerValidationError('Please record a reason for the Coin adjustment.');
+    }
+  }
+
+  let heroDirection: HeroThumbDirection = 'up';
+  let cleanHeroReason = '';
+  const heroDate =
+    input.heroDate && /^\d{4}-\d{2}-\d{2}$/.test(input.heroDate)
+      ? input.heroDate
+      : todayIso();
+  if (includeHero) {
+    heroDirection = input.heroDirection === 'down' ? 'down' : 'up';
+    cleanHeroReason = clampStr(input.heroReason || '', 120);
+    if (!cleanHeroReason) {
+      throw new LedgerValidationError('Please record a reason for the Hero Score thumb.');
+    }
   }
 
   const concernRef = doc(db, 'families', familyId, 'concerns', concern.id);
   const childRef = doc(db, 'families', familyId, 'children', child.id);
-  const coinDelta = parentCase ? -fineCoins : compCoins;
-  const txId =
-    coinDelta < 0
-      ? judgeFineTxId(concern.id, actionKey)
-      : coinDelta > 0
-      ? judgeCompTxId(concern.id, actionKey)
-      : null;
-  const txRef = txId ? doc(db, 'families', familyId, 'transactions', txId) : null;
 
+  // Deterministic initial IDs prevent duplicate application on double-submit or retry.
+  const txId = includeCoins
+    ? coinDirection === 'deduct'
+      ? judgeFineTxId(concern.id, 'initial')
+      : judgeCompTxId(concern.id, 'initial')
+    : null;
+  const txRef = txId ? doc(db, 'families', familyId, 'transactions', txId) : null;
+  const heroEvId = includeHero ? judgeHeroEventId(concern.id, 'initial') : null;
+  const heroEvRef = heroEvId ? doc(db, 'families', familyId, 'heroEvents', heroEvId) : null;
+
+  let debugStep = 'decideJudgeCase:init';
   try {
     return await runTransaction(db, async (tx) => {
-      const reads = [tx.get(concernRef), tx.get(childRef)];
-      if (txRef) reads.push(tx.get(txRef));
-      const [concernSnap, childSnap, txSnap] = await Promise.all(reads);
+      // ALL reads first (Firestore transaction requirement).
+      debugStep = `decideJudgeCase:reads(mode=${adjustmentMode},tx=${txId ? txId.slice(0, 6) : 'none'},hero=${heroEvId ? 'yes' : 'no'})`;
+      const concernSnap = await tx.get(concernRef);
+      const childSnap = await tx.get(childRef);
+      const txSnap = txRef ? await tx.get(txRef) : null;
+      const heroSnap = heroEvRef ? await tx.get(heroEvRef) : null;
 
       if (!concernSnap.exists() || !childSnap.exists()) {
         throw new LedgerValidationError('Judge case or child profile could not be found.');
       }
       const liveConcern = concernSnap.data() as Omit<FairnessConcern, 'id'>;
-      if (liveConcern.status === 'resolved') {
+      if (liveConcern.status === 'resolved' || liveConcern.originalDecision) {
         throw new LedgerValidationError(
-          'This case is already decided. Use Amend Decision to update it with an audit trail.'
+          'This case has already been decided. Original decisions cannot be edited — use Record Correction or Amend.'
         );
       }
-      if (txSnap && txSnap.exists()) {
-        return { txId, balanceAfter: null };
+      if ((txSnap && txSnap.exists()) || (heroSnap && heroSnap.exists())) {
+        throw new LedgerValidationError(
+          'This decision has already been applied. Refresh to view the saved record.'
+        );
       }
 
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
       const nowIso = new Date().toISOString();
-      let balanceAfter: number | null = null;
       const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
+      const linkedHeroEventIds = Array.isArray(liveConcern.linkedHeroEventIds)
+        ? [...liveConcern.linkedHeroEventIds]
+        : [];
 
-      if (coinDelta !== 0 && txRef && txId) {
-        let transition;
-        try {
-          transition = computeBalanceTransition(liveChild.coinBalance, coinDelta);
-        } catch {
-          throw new LedgerValidationError(
-            coinDelta < 0
-              ? `Cannot deduct ${Math.abs(coinDelta)} Coins — ${liveChild.name} only has ${liveChild.coinBalance} Coins (balances cannot go below 0).`
-              : 'Cannot apply Coin compensation.'
+      const childPatch: Record<string, unknown> = {};
+      let balanceAfter: number | null = null;
+      let createdTxId: string | null = null;
+      let actualCoins = 0;
+      let coinPartial = false;
+
+      if (includeCoins && txRef && txId) {
+        const coinPlan = computeJudgeCoinMovement({
+          direction: coinDirection,
+          requestedCoins,
+          currentBalance: liveChild.coinBalance,
+        });
+        actualCoins = coinPlan.actualCoins;
+        coinPartial = coinPlan.partial;
+
+        if (coinPlan.deltaCoins !== 0) {
+          const transition = computeBalanceTransition(liveChild.coinBalance, coinPlan.deltaCoins);
+          const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
+          balanceAfter = transition.balanceAfter;
+          createdTxId = txId;
+          linkedTxIds.push(txId);
+
+          childPatch.coinBalance = transition.balanceAfter;
+          childPatch.lastLedgerSeq = nextSeq;
+
+          const txNote = coinPlan.partial
+            ? `${cleanCoinReason} (Requested ${requestedCoins}, deducted ${actualCoins} — capped at available balance)`
+            : cleanCoinReason;
+
+          tx.set(
+            txRef,
+            buildStage2TxPayload({
+              ownerId,
+              childId: child.id,
+              character: 'judge',
+              type: coinPlan.deltaCoins < 0 ? 'fine' : 'compensation',
+              amountCoins: transition.amountCoins,
+              balanceBefore: transition.balanceBefore,
+              balanceAfter: transition.balanceAfter,
+              title: clampStr(
+                coinPlan.deltaCoins < 0
+                  ? `Judge: ${liveConcern.title}`
+                  : `Judge Award: ${liveConcern.title}`,
+                80
+              ),
+              note: clampStr(txNote, 200),
+              authorizedBy: actor,
+              ledgerSeq: nextSeq,
+              relatedEventId: concern.id,
+            })
           );
         }
-        const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
-        balanceAfter = transition.balanceAfter;
-        linkedTxIds.push(txId);
+      }
 
-        tx.update(childRef, {
-          coinBalance: transition.balanceAfter,
-          lastLedgerSeq: nextSeq,
-          updatedAt: serverTimestamp(),
+      let heroResult: ReturnType<typeof applyHeroThumb> | null = null;
+      if (includeHero && heroEvRef && heroEvId) {
+        const currentHero = getHeroState(liveChild);
+        heroResult = applyHeroThumb(currentHero, heroDirection);
+        linkedHeroEventIds.push(heroEvId);
+
+        if (heroResult.changed) {
+          childPatch.heroLevel = heroResult.levelAfter;
+          childPatch.heroThumbs = heroResult.thumbsAfter;
+        }
+
+        tx.set(heroEvRef, {
+          ownerId,
+          childId: child.id,
+          direction: heroResult.direction,
+          reason: cleanHeroReason,
+          note: clampStr(`Judge case: ${liveConcern.title}`, 200),
+          levelBefore: heroResult.levelBefore,
+          thumbsBefore: heroResult.thumbsBefore,
+          levelAfter: heroResult.levelAfter,
+          thumbsAfter: heroResult.thumbsAfter,
+          changed: heroResult.changed,
+          recordedBy: actor,
+          recordedDate: heroDate,
+          relatedConcernId: concern.id,
+          isCorrection: false,
+          createdAt: serverTimestamp(),
         });
-        tx.set(
-          txRef,
-          buildStage2TxPayload({
-            ownerId,
-            childId: child.id,
-            character: 'judge',
-            type: coinDelta < 0 ? 'fine' : 'compensation',
-            amountCoins: transition.amountCoins,
-            balanceBefore: transition.balanceBefore,
-            balanceAfter: transition.balanceAfter,
-            title: clampStr(
-              coinDelta < 0
-                ? `Judge: ${liveConcern.title}`
-                : `Judge Compensation: ${liveConcern.title}`,
-              80
-            ),
-            note: clampStr(cleanReason, 200),
-            authorizedBy: actor,
-            ledgerSeq: nextSeq,
-            relatedEventId: concern.id,
-          })
-        );
       }
 
-      const summaryParts = [`Decision: ${getJudgeOutcomeLabel(input.outcomeType)}`];
-      if (fineCoins > 0) {
-        summaryParts.push(`Fine ${fineCoins} Coins`);
+      // Single atomic child update (all-or-nothing across Coins and Hero Score).
+      if (Object.keys(childPatch).length > 0) {
+        childPatch.updatedAt = serverTimestamp();
+        tx.update(childRef, childPatch);
       }
-      if (restMinutes > 0) {
+
+      const originalDecision: JudgeDecisionSnapshot = {
+        decidedAtIso: nowIso,
+        decidedBy: actor,
+        outcomeType: input.outcomeType,
+        adjustmentMode,
+        decisionReason: cleanReason,
+        hasWarning,
+        hasPrivilegeRestriction,
+      };
+      if (hasWarning && cleanWarningText) originalDecision.warningText = cleanWarningText;
+      if (hasPrivilegeRestriction) {
+        originalDecision.finalRestrictionMinutes = restMinutes;
+        if (cleanPrivilegeDesc) originalDecision.privilegeDescription = cleanPrivilegeDesc;
+      }
+      if (includeCoins) {
+        originalDecision.coinDirection = coinDirection;
+        originalDecision.requestedCoins = requestedCoins;
+        originalDecision.actualCoins = actualCoins;
+        originalDecision.coinPartial = coinPartial;
+        originalDecision.coinReason = cleanCoinReason;
+        if (createdTxId) originalDecision.coinTxId = createdTxId;
+      }
+      if (includeHero && heroResult && heroEvId) {
+        originalDecision.heroDirection = heroResult.direction;
+        originalDecision.heroReason = cleanHeroReason;
+        originalDecision.heroEventId = heroEvId;
+        originalDecision.heroLevelBefore = heroResult.levelBefore;
+        originalDecision.heroThumbsBefore = heroResult.thumbsBefore;
+        originalDecision.heroLevelAfter = heroResult.levelAfter;
+        originalDecision.heroThumbsAfter = heroResult.thumbsAfter;
+        originalDecision.heroChanged = heroResult.changed;
+      }
+
+      const summaryParts = [
+        `Decision: ${getJudgeOutcomeLabel(input.outcomeType)}`,
+        getJudgeAdjustmentModeLabel(adjustmentMode),
+      ];
+      if (includeCoins) {
+        if (coinDirection === 'deduct') {
+          summaryParts.push(
+            coinPartial
+              ? `Coins -${actualCoins} (requested ${requestedCoins}, capped at balance)`
+              : `Coins -${actualCoins}`
+          );
+        } else {
+          summaryParts.push(`Coins +${actualCoins}`);
+        }
+      }
+      if (includeHero && heroResult) {
         summaryParts.push(
-          `Privilege record ${restMinutes} min${
-            input.privilegeDescription ? ` (${clampStr(input.privilegeDescription, 60)})` : ''
-          }`
+          heroResult.changed
+            ? `Hero ${heroResult.direction === 'up' ? 'thumbs up' : 'thumbs down'} (L${heroResult.levelBefore} ${heroResult.thumbsBefore}/4 → L${heroResult.levelAfter} ${heroResult.thumbsAfter}/4)`
+            : `Hero ${heroResult.direction === 'up' ? 'thumbs up' : 'thumbs down'} (at limit, unchanged)`
         );
       }
-      if (compCoins > 0) {
-        summaryParts.push(`Compensation +${compCoins} Coins`);
+      if (hasWarning) {
+        summaryParts.push('Warning recorded');
+      }
+      if (hasPrivilegeRestriction && restMinutes > 0) {
+        summaryParts.push(
+          `Privilege record ${restMinutes} min${cleanPrivilegeDesc ? ` (${clampStr(cleanPrivilegeDesc, 60)})` : ''}`
+        );
       }
 
       const nextAudit = appendJudgeAudit(liveConcern.auditTrail, {
@@ -4259,39 +4448,478 @@ export async function decideJudgeCase(
         action: 'decided',
         outcomeType: input.outcomeType,
         summary: clampStr(`${summaryParts.join(' · ')} — ${cleanReason}`, 240),
-        txId: txId || undefined,
+        txId: createdTxId || undefined,
       });
 
       const updatePayload: Record<string, unknown> = {
         status: 'resolved',
         outcomeType: input.outcomeType,
+        adjustmentMode,
+        hasWarning,
+        warningText: cleanWarningText,
+        hasPrivilegeRestriction,
         decisionReason: cleanReason,
         resolutionNote: cleanReason,
         decidedBy: actor,
         decidedAtIso: nowIso,
-        originalFineCoins: origFineCoins,
-        finalFineCoins: fineCoins,
+        originalDecision,
+        originalFineCoins: includeCoins && coinDirection === 'deduct' ? requestedCoins : 0,
+        finalFineCoins: includeCoins && coinDirection === 'deduct' ? actualCoins : 0,
+        compensationCoins: includeCoins && coinDirection === 'award' ? actualCoins : 0,
         originalRestrictionMinutes: origRestMinutes,
         finalRestrictionMinutes: restMinutes,
-        privilegeDescription: clampStr(input.privilegeDescription || '', 160),
-        compensationCoins: compCoins,
+        privilegeDescription: cleanPrivilegeDesc,
         linkedTxIds: linkedTxIds.slice(-20),
+        linkedHeroEventIds: linkedHeroEventIds.slice(-20),
         auditTrail: nextAudit,
         updatedAt: serverTimestamp(),
       };
+      if (includeCoins) {
+        updatePayload.coinDirection = coinDirection;
+        updatePayload.requestedCoins = requestedCoins;
+        updatePayload.actualCoins = actualCoins;
+        updatePayload.coinPartial = coinPartial;
+        updatePayload.coinReason = cleanCoinReason;
+        if (createdTxId) updatePayload.coinTxId = createdTxId;
+      }
+      if (includeHero && heroResult && heroEvId) {
+        updatePayload.heroDirection = heroResult.direction;
+        updatePayload.heroReason = cleanHeroReason;
+        updatePayload.heroEventId = heroEvId;
+        updatePayload.heroChanged = heroResult.changed;
+      }
 
+      debugStep = `decideJudgeCase:commit(mode=${adjustmentMode},tx=${createdTxId ? `${coinDirection}:${createdTxId.slice(0, 6)}` : 'none'},hero=${heroEvId ? `${heroDirection}:${heroResult?.changed ? 'chg' : 'lim'}` : 'none'},childKeys=${Object.keys(childPatch).sort().join(',')},concernKeys=${Object.keys(updatePayload).sort().join(',')})`;
       tx.update(concernRef, updatePayload);
-      return { txId, balanceAfter };
+      return {
+        txId: createdTxId,
+        heroEventId: heroEvId,
+        balanceAfter,
+        requestedCoins,
+        actualCoins,
+        coinPartial,
+        heroChanged: heroResult ? heroResult.changed : null,
+      };
     });
   } catch (err) {
     if (err instanceof LedgerValidationError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/concerns/${concern.id}`);
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    handleFirestoreError(
+      new Error(`${baseMsg} [${debugStep}]`),
+      OperationType.WRITE,
+      `families/${familyId}/concerns/${concern.id}`
+    );
+  }
+}
+
+export interface JudgeCorrectionInput {
+  reason: string;
+  decidedBy: string;
+  correctCoins?: boolean;
+  /** Original ledger transaction ID being corrected. */
+  targetTxId?: string;
+  /** Optional whole-number Coin amount to reverse/refund/take back (defaults to exact full reversal). */
+  requestedCoins?: number;
+  correctHero?: boolean;
+  /** Original Hero Score event ID being corrected. */
+  targetHeroEventId?: string;
+  recordedDate?: string;
+}
+
+/**
+ * Records a one-time correction for a Judge decision's Coin entry and/or Hero Score thumb
+ * WITHOUT editing or deleting the original decision, Coin transaction, or Hero event.
+ * - Coins: writes a new linked immutable ledger transaction (`reversal`, `credit`, or `adjustment`).
+ *   If reversing a Coin award exceeds the child's available balance, takes only what's available
+ *   and records both requested and actual amounts (never negative).
+ * - Hero Score: if original thumb had no effect at a limit (changed === false), records a correction
+ *   note instead. Otherwise writes a new opposite thumb linked to the case and original thumb,
+ *   following current track rules (may not exactly reverse an earlier level change).
+ * - Each original Coin tx and Hero event can only be corrected once.
+ */
+export async function correctJudgeDecision(
+  familyId: string,
+  ownerId: string,
+  concern: FairnessConcern,
+  child: ChildProfile,
+  input: JudgeCorrectionInput
+): Promise<{
+  coinTxId: string | null;
+  heroEventId: string | null;
+  heroOutcome: 'opposite_thumb' | 'note_only' | null;
+  requestedCoins: number;
+  actualCoins: number;
+  coinPartial: boolean;
+}> {
+  const cleanReason = clampStr(input.reason, 240);
+  if (!cleanReason) {
+    throw new LedgerValidationError('Please record a clear reason for this correction.');
+  }
+  const wantCoins = Boolean(input.correctCoins && input.targetTxId);
+  const wantHero = Boolean(input.correctHero && input.targetHeroEventId);
+  if (!wantCoins && !wantHero) {
+    throw new LedgerValidationError('Select Coins and/or Hero Score to record a correction.');
+  }
+  if (
+    wantCoins &&
+    input.requestedCoins !== undefined &&
+    (!Number.isInteger(input.requestedCoins) || input.requestedCoins < 1 || input.requestedCoins > 100000)
+  ) {
+    throw new LedgerValidationError('Enter a whole-number Coin correction amount of at least 1.');
+  }
+
+  const actor = cleanAuthBy(input.decidedBy);
+  const recordedDate =
+    input.recordedDate && /^\d{4}-\d{2}-\d{2}$/.test(input.recordedDate)
+      ? input.recordedDate
+      : todayIso();
+
+  const concernRef = doc(db, 'families', familyId, 'concerns', concern.id);
+  const childRef = doc(db, 'families', familyId, 'children', child.id);
+
+  const origTxRef =
+    wantCoins && input.targetTxId
+      ? doc(db, 'families', familyId, 'transactions', input.targetTxId)
+      : null;
+  const fullRevTxId =
+    wantCoins && input.targetTxId ? reversalTxId(input.targetTxId) : null;
+  const fullRevTxRef = fullRevTxId
+    ? doc(db, 'families', familyId, 'transactions', fullRevTxId)
+    : null;
+  const partialCreditTxId =
+    wantCoins && input.targetTxId
+      ? creditTxId(input.targetTxId, `jcorr_${concern.id}`)
+      : null;
+  const partialCreditTxRef = partialCreditTxId
+    ? doc(db, 'families', familyId, 'transactions', partialCreditTxId)
+    : null;
+  const partialCorrTxId =
+    wantCoins && input.targetTxId
+      ? judgeCorrectionTxId(concern.id, input.targetTxId)
+      : null;
+  const partialCorrTxRef = partialCorrTxId
+    ? doc(db, 'families', familyId, 'transactions', partialCorrTxId)
+    : null;
+
+  const origHeroRef =
+    wantHero && input.targetHeroEventId
+      ? doc(db, 'families', familyId, 'heroEvents', input.targetHeroEventId)
+      : null;
+  const corrHeroEvId =
+    wantHero && input.targetHeroEventId
+      ? judgeCorrectionHeroEventId(concern.id, input.targetHeroEventId)
+      : null;
+  const corrHeroEvRef = corrHeroEvId
+    ? doc(db, 'families', familyId, 'heroEvents', corrHeroEvId)
+    : null;
+
+  let debugStep = 'correctJudgeDecision:init';
+  try {
+    return await runTransaction(db, async (tx) => {
+      // ALL reads first.
+      debugStep = `correctJudgeDecision:reads(coins=${wantCoins},hero=${wantHero})`;
+      const concernSnap = await tx.get(concernRef);
+      const childSnap = await tx.get(childRef);
+      const origTxSnap = origTxRef ? await tx.get(origTxRef) : null;
+      const fullRevTxSnap = fullRevTxRef ? await tx.get(fullRevTxRef) : null;
+      const partialCreditTxSnap = partialCreditTxRef ? await tx.get(partialCreditTxRef) : null;
+      const partialCorrTxSnap = partialCorrTxRef ? await tx.get(partialCorrTxRef) : null;
+      const origHeroSnap = origHeroRef ? await tx.get(origHeroRef) : null;
+      const corrHeroSnap = corrHeroEvRef ? await tx.get(corrHeroEvRef) : null;
+
+      if (!concernSnap.exists() || !childSnap.exists()) {
+        throw new LedgerValidationError('Judge case or child profile could not be found.');
+      }
+      const liveConcern = concernSnap.data() as Omit<FairnessConcern, 'id'>;
+      if (liveConcern.status !== 'resolved') {
+        throw new LedgerValidationError('Only decided Judge cases can have corrections recorded.');
+      }
+
+      const correctedTxIds = Array.isArray(liveConcern.correctedTxIds)
+        ? [...liveConcern.correctedTxIds]
+        : [];
+      const correctedHeroEventIds = Array.isArray(liveConcern.correctedHeroEventIds)
+        ? [...liveConcern.correctedHeroEventIds]
+        : [];
+      const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
+      const linkedHeroEventIds = Array.isArray(liveConcern.linkedHeroEventIds)
+        ? [...liveConcern.linkedHeroEventIds]
+        : [];
+
+      const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
+      const nowIso = new Date().toISOString();
+      const childPatch: Record<string, unknown> = {};
+
+      let createdCoinTxId: string | null = null;
+      let corrCoinDirection: JudgeCoinDirection | undefined;
+      let requestedCoins = 0;
+      let actualCoins = 0;
+      let coinPartial = false;
+
+      if (wantCoins && input.targetTxId) {
+        if (
+          correctedTxIds.includes(input.targetTxId) ||
+          (fullRevTxSnap && fullRevTxSnap.exists()) ||
+          (partialCreditTxSnap && partialCreditTxSnap.exists()) ||
+          (partialCorrTxSnap && partialCorrTxSnap.exists())
+        ) {
+          throw new LedgerValidationError('This Coin entry has already been corrected.');
+        }
+        if (!origTxSnap || !origTxSnap.exists()) {
+          throw new LedgerValidationError('Original Coin transaction could not be found.');
+        }
+        const origTx = origTxSnap.data() as {
+          childId: string;
+          amountCoins: number;
+          type: TransactionType;
+          title?: string;
+        };
+        if (origTx.childId !== child.id) {
+          throw new LedgerValidationError('Original Coin transaction does not belong to this child.');
+        }
+        if (origTx.type === 'reversal') {
+          throw new LedgerValidationError('A reversal transaction cannot be reversed again.');
+        }
+
+        const absOrig = Math.abs(origTx.amountCoins);
+        const isReversingDeduction = origTx.amountCoins < 0;
+        requestedCoins = input.requestedCoins ?? absOrig;
+        corrCoinDirection = isReversingDeduction ? 'award' : 'deduct';
+
+        const coinPlan = computeJudgeCoinMovement({
+          direction: corrCoinDirection,
+          requestedCoins,
+          currentBalance: liveChild.coinBalance,
+        });
+        actualCoins = coinPlan.actualCoins;
+        coinPartial = coinPlan.partial;
+        correctedTxIds.push(input.targetTxId);
+
+        if (coinPlan.deltaCoins !== 0) {
+          const transition = computeBalanceTransition(liveChild.coinBalance, coinPlan.deltaCoins);
+          const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
+
+          const isExactFullReversal = Math.abs(coinPlan.deltaCoins) === absOrig && coinPlan.deltaCoins === -origTx.amountCoins;
+          const isPartialRefundOfDeduction = isReversingDeduction && coinPlan.deltaCoins > 0 && coinPlan.deltaCoins < absOrig;
+
+          const targetCorrTxId =
+            isExactFullReversal && fullRevTxId
+              ? fullRevTxId
+              : isPartialRefundOfDeduction && partialCreditTxId
+              ? partialCreditTxId
+              : partialCorrTxId!;
+          const targetCorrTxRef =
+            isExactFullReversal && fullRevTxRef
+              ? fullRevTxRef
+              : isPartialRefundOfDeduction && partialCreditTxRef
+              ? partialCreditTxRef
+              : partialCorrTxRef!;
+
+          const txType: TransactionType = isExactFullReversal
+            ? 'reversal'
+            : isPartialRefundOfDeduction
+            ? 'credit'
+            : isReversingDeduction
+            ? 'compensation'
+            : 'adjustment';
+
+          createdCoinTxId = targetCorrTxId;
+          linkedTxIds.push(targetCorrTxId);
+          childPatch.coinBalance = transition.balanceAfter;
+          childPatch.lastLedgerSeq = nextSeq;
+
+          const noteSuffix = coinPlan.partial
+            ? ` (Requested ${requestedCoins}, actual ${actualCoins} — capped at available balance)`
+            : '';
+
+          tx.set(
+            targetCorrTxRef,
+            buildStage2TxPayload({
+              ownerId,
+              childId: child.id,
+              character: 'judge',
+              type: txType,
+              amountCoins: transition.amountCoins,
+              balanceBefore: transition.balanceBefore,
+              balanceAfter: transition.balanceAfter,
+              title: clampStr(`Judge Correction: ${liveConcern.title}`, 80),
+              note: clampStr(`${cleanReason}${noteSuffix}`, 200),
+              authorizedBy: actor,
+              ledgerSeq: nextSeq,
+              relatedEventId: concern.id,
+              reversesTxId: isExactFullReversal ? input.targetTxId : undefined,
+              creditsTxId: isPartialRefundOfDeduction ? input.targetTxId : undefined,
+            })
+          );
+        }
+      }
+
+      let heroOutcome: 'opposite_thumb' | 'note_only' | null = null;
+      let createdHeroEvId: string | null = null;
+      let heroCorrDirection: HeroThumbDirection | undefined;
+      let heroCorrLevelBefore: HeroLevel | undefined;
+      let heroCorrThumbsBefore: number | undefined;
+      let heroCorrLevelAfter: HeroLevel | undefined;
+      let heroCorrThumbsAfter: number | undefined;
+      let heroCorrChanged: boolean | undefined;
+      let heroNoteText = '';
+
+      if (wantHero && input.targetHeroEventId) {
+        if (
+          correctedHeroEventIds.includes(input.targetHeroEventId) ||
+          (corrHeroSnap && corrHeroSnap.exists())
+        ) {
+          throw new LedgerValidationError('This Hero Score thumb has already been corrected.');
+        }
+        if (!origHeroSnap || !origHeroSnap.exists()) {
+          throw new LedgerValidationError('Original Hero Score event could not be found.');
+        }
+        const origHero = origHeroSnap.data() as Omit<HeroEvent, 'id'>;
+        if (origHero.childId !== child.id) {
+          throw new LedgerValidationError('Original Hero Score event does not belong to this child.');
+        }
+
+        const plan = planJudgeHeroCorrection(origHero, getHeroState(liveChild));
+        correctedHeroEventIds.push(input.targetHeroEventId);
+
+        if (plan.outcome === 'note_only') {
+          heroOutcome = 'note_only';
+          heroNoteText = plan.reasonNote;
+        } else {
+          heroOutcome = 'opposite_thumb';
+          heroCorrDirection = plan.direction;
+          heroCorrLevelBefore = plan.transition.levelBefore;
+          heroCorrThumbsBefore = plan.transition.thumbsBefore;
+          heroCorrLevelAfter = plan.transition.levelAfter;
+          heroCorrThumbsAfter = plan.transition.thumbsAfter;
+          heroCorrChanged = plan.transition.changed;
+          createdHeroEvId = corrHeroEvId;
+          linkedHeroEventIds.push(corrHeroEvId!);
+
+          if (plan.transition.changed) {
+            childPatch.heroLevel = plan.transition.levelAfter;
+            childPatch.heroThumbs = plan.transition.thumbsAfter;
+          }
+
+          heroNoteText = `Corrects Judge thumb (${input.targetHeroEventId}). Follows current track rules and may not exactly reverse an earlier level change.`;
+
+          tx.set(corrHeroEvRef!, {
+            ownerId,
+            childId: child.id,
+            direction: plan.direction,
+            reason: clampStr(`Correction: ${cleanReason}`, 120),
+            note: clampStr(`Judge case: ${liveConcern.title}`, 200),
+            levelBefore: plan.transition.levelBefore,
+            thumbsBefore: plan.transition.thumbsBefore,
+            levelAfter: plan.transition.levelAfter,
+            thumbsAfter: plan.transition.thumbsAfter,
+            changed: plan.transition.changed,
+            recordedBy: actor,
+            recordedDate,
+            relatedConcernId: concern.id,
+            isCorrection: true,
+            correctsHeroEventId: input.targetHeroEventId,
+            correctionNote: clampStr(heroNoteText, 200),
+            createdAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (Object.keys(childPatch).length > 0) {
+        childPatch.updatedAt = serverTimestamp();
+        tx.update(childRef, childPatch);
+      }
+
+      const kind: 'coins' | 'hero' | 'both' =
+        wantCoins && wantHero ? 'both' : wantCoins ? 'coins' : 'hero';
+      const corrEntry = appendJudgeCorrection(liveConcern.corrections, {
+        id: makeId('jcorr'),
+        atIso: nowIso,
+        actor,
+        reason: cleanReason,
+        kind,
+        targetTxId: wantCoins ? input.targetTxId : undefined,
+        coinTxId: createdCoinTxId || undefined,
+        coinDirection: corrCoinDirection,
+        requestedCoins: wantCoins ? requestedCoins : undefined,
+        actualCoins: wantCoins ? actualCoins : undefined,
+        coinPartial: wantCoins ? coinPartial : undefined,
+        targetHeroEventId: wantHero ? input.targetHeroEventId : undefined,
+        heroOutcome: heroOutcome || undefined,
+        heroDirection: heroCorrDirection,
+        heroEventId: createdHeroEvId || undefined,
+        heroLevelBefore: heroCorrLevelBefore,
+        heroThumbsBefore: heroCorrThumbsBefore,
+        heroLevelAfter: heroCorrLevelAfter,
+        heroThumbsAfter: heroCorrThumbsAfter,
+        heroChanged: heroCorrChanged,
+        note: heroNoteText ? clampStr(heroNoteText, 200) : undefined,
+      });
+
+      const summaryParts: string[] = [];
+      if (wantCoins) {
+        const sign = corrCoinDirection === 'award' ? '+' : '-';
+        summaryParts.push(
+          coinPartial
+            ? `Coins ${sign}${actualCoins} (requested ${requestedCoins}, capped at balance)`
+            : `Coins ${sign}${actualCoins}`
+        );
+      }
+      if (wantHero) {
+        if (heroOutcome === 'note_only') {
+          summaryParts.push('Hero correction note only (original had no effect at limit)');
+        } else {
+          summaryParts.push(
+            `Hero opposite thumb (${heroCorrDirection === 'up' ? 'up' : 'down'}${
+              heroCorrChanged ? '' : ', at limit unchanged'
+            })`
+          );
+        }
+      }
+
+      const nextAudit = appendJudgeAudit(liveConcern.auditTrail, {
+        atIso: nowIso,
+        actor,
+        action: 'corrected',
+        summary: clampStr(`Correction: ${summaryParts.join(' · ')} — ${cleanReason}`, 240),
+        txId: createdCoinTxId || undefined,
+      });
+
+      debugStep = `correctJudgeDecision:commit(coinTx=${createdCoinTxId ? createdCoinTxId.slice(0, 8) : 'none'},heroOut=${heroOutcome || 'none'},childKeys=${Object.keys(childPatch).sort().join(',')})`;
+      tx.update(concernRef, {
+        linkedTxIds: linkedTxIds.slice(-20),
+        linkedHeroEventIds: linkedHeroEventIds.slice(-20),
+        correctedTxIds: correctedTxIds.slice(-20),
+        correctedHeroEventIds: correctedHeroEventIds.slice(-20),
+        corrections: corrEntry,
+        auditTrail: nextAudit,
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        coinTxId: createdCoinTxId,
+        heroEventId: createdHeroEvId,
+        heroOutcome,
+        requestedCoins,
+        actualCoins,
+        coinPartial,
+      };
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    handleFirestoreError(
+      new Error(`${baseMsg} [${debugStep}]`),
+      OperationType.WRITE,
+      `families/${familyId}/concerns/${concern.id}`
+    );
   }
 }
 
 /**
- * Parent edits/amends an already-decided Judge case (including outcomes from child complaints).
- * Any net Coin change creates a NEW linked immutable ledger transaction and appends to auditTrail.
+ * Parent amends warnings, privilege restrictions, explanations, or follow-up Coin adjustments
+ * on an already-decided Judge case without altering `originalDecision`, past transactions,
+ * or past Hero Score events. Any net Coin change creates a NEW linked immutable ledger transaction.
  */
 export async function amendJudgeCase(
   familyId: string,
@@ -4308,25 +4936,39 @@ export async function amendJudgeCase(
   const actionKey = input.actionKey?.trim() || createActionKey('amd');
   const parentCase = isParentInitiatedCase(concern);
 
+  const hasWarning =
+    typeof input.hasWarning === 'boolean'
+      ? input.hasWarning
+      : input.outcomeType === 'warning';
+  const cleanWarningText = hasWarning ? clampStr(input.warningText || cleanReason, 200) : '';
+
+  const rawRestMinutes =
+    typeof input.finalRestrictionMinutes === 'number' && Number.isFinite(input.finalRestrictionMinutes)
+      ? Math.max(0, Math.round(input.finalRestrictionMinutes))
+      : 0;
+  const hasPrivilegeRestriction =
+    typeof input.hasPrivilegeRestriction === 'boolean'
+      ? input.hasPrivilegeRestriction
+      : input.outcomeType === 'privilege_restriction' && rawRestMinutes > 0;
+  const nextRestMinutes = hasPrivilegeRestriction ? clampInt(rawRestMinutes, 0, 43200) : 0;
+  const nextOrigRestMinutes = hasPrivilegeRestriction
+    ? clampInt(input.originalRestrictionMinutes ?? nextRestMinutes, 0, 43200)
+    : 0;
+  const cleanPrivilegeDesc = hasPrivilegeRestriction
+    ? clampStr(input.privilegeDescription || '', 160)
+    : '';
+
   const nextFineCoins =
     parentCase && input.outcomeType === 'coin_deduction'
-      ? clampInt(input.finalFineCoins ?? 0, 0, 100000)
+      ? clampInt(input.finalFineCoins ?? input.requestedCoins ?? 0, 0, 100000)
       : 0;
   const nextOrigFineCoins =
     parentCase && input.outcomeType === 'coin_deduction'
       ? clampInt(input.originalFineCoins ?? nextFineCoins, 0, 100000)
       : 0;
-  const nextRestMinutes =
-    parentCase && input.outcomeType === 'privilege_restriction'
-      ? clampInt(input.finalRestrictionMinutes ?? 0, 0, 43200)
-      : 0;
-  const nextOrigRestMinutes =
-    parentCase && input.outcomeType === 'privilege_restriction'
-      ? clampInt(input.originalRestrictionMinutes ?? nextRestMinutes, 0, 43200)
-      : 0;
   const nextCompCoins =
     !parentCase && input.outcomeType === 'coin_compensation'
-      ? clampInt(input.compensationCoins ?? 0, 0, 100000)
+      ? clampInt(input.compensationCoins ?? input.requestedCoins ?? 0, 0, 100000)
       : 0;
 
   if (parentCase && input.outcomeType === 'coin_deduction' && nextFineCoins <= 0) {
@@ -4341,8 +4983,10 @@ export async function amendJudgeCase(
   const amendTxId = judgeAmendTxId(concern.id, actionKey);
   const txRef = doc(db, 'families', familyId, 'transactions', amendTxId);
 
+  let debugStep = 'amendJudgeCase:init';
   try {
     return await runTransaction(db, async (tx) => {
+      debugStep = 'amendJudgeCase:reads';
       const [concernSnap, childSnap, txSnap] = await Promise.all([
         tx.get(concernRef),
         tx.get(childRef),
@@ -4368,50 +5012,52 @@ export async function amendJudgeCase(
       const nowIso = new Date().toISOString();
       const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
       let createdTxId: string | null = null;
+      let appliedDelta = coinPlan.deltaCoins;
 
       if (coinPlan.deltaCoins !== 0 && coinPlan.txType) {
-        let transition;
-        try {
-          transition = computeBalanceTransition(liveChild.coinBalance, coinPlan.deltaCoins);
-        } catch {
-          throw new LedgerValidationError(
-            `Cannot apply amended Coin adjustment (${coinPlan.deltaCoins}) — balance cannot go below 0.`
+        // Cap any additional deduction at available balance so balance never goes negative.
+        if (coinPlan.deltaCoins < 0) {
+          const capped = computeJudgeCoinMovement({
+            direction: 'deduct',
+            requestedCoins: Math.abs(coinPlan.deltaCoins),
+            currentBalance: liveChild.coinBalance,
+          });
+          appliedDelta = capped.deltaCoins;
+        }
+        if (appliedDelta !== 0) {
+          const transition = computeBalanceTransition(liveChild.coinBalance, appliedDelta);
+          const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
+          createdTxId = amendTxId;
+          linkedTxIds.push(amendTxId);
+
+          tx.update(childRef, {
+            coinBalance: transition.balanceAfter,
+            lastLedgerSeq: nextSeq,
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(
+            txRef,
+            buildStage2TxPayload({
+              ownerId,
+              childId: child.id,
+              character: 'judge',
+              type: coinPlan.txType,
+              amountCoins: transition.amountCoins,
+              balanceBefore: transition.balanceBefore,
+              balanceAfter: transition.balanceAfter,
+              title: clampStr(`Judge Amended: ${liveConcern.title}`, 80),
+              note: clampStr(`Amended by ${actor}: ${cleanReason}`, 200),
+              authorizedBy: actor,
+              ledgerSeq: nextSeq,
+              relatedEventId: concern.id,
+            })
           );
         }
-        const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
-        createdTxId = amendTxId;
-        linkedTxIds.push(amendTxId);
-
-        tx.update(childRef, {
-          coinBalance: transition.balanceAfter,
-          lastLedgerSeq: nextSeq,
-          updatedAt: serverTimestamp(),
-        });
-        tx.set(
-          txRef,
-          buildStage2TxPayload({
-            ownerId,
-            childId: child.id,
-            character: 'judge',
-            type: coinPlan.txType,
-            amountCoins: transition.amountCoins,
-            balanceBefore: transition.balanceBefore,
-            balanceAfter: transition.balanceAfter,
-            title: clampStr(`Judge Amended: ${liveConcern.title}`, 80),
-            note: clampStr(
-              `Amended by ${actor}: ${cleanReason}`,
-              200
-            ),
-            authorizedBy: actor,
-            ledgerSeq: nextSeq,
-            relatedEventId: concern.id,
-          })
-        );
       }
 
       const deltaText =
-        coinPlan.deltaCoins !== 0
-          ? ` (Ledger adjustment ${coinPlan.deltaCoins > 0 ? '+' : ''}${coinPlan.deltaCoins} Coins)`
+        appliedDelta !== 0
+          ? ` (Ledger adjustment ${appliedDelta > 0 ? '+' : ''}${appliedDelta} Coins)`
           : '';
       const nextAudit = appendJudgeAudit(liveConcern.auditTrail, {
         atIso: nowIso,
@@ -4425,9 +5071,14 @@ export async function amendJudgeCase(
         txId: createdTxId || undefined,
       });
 
+      // Never overwrite originalDecision (preserved immutably once set).
+      debugStep = `amendJudgeCase:commit(tx=${createdTxId ? createdTxId.slice(0, 8) : 'none'},delta=${appliedDelta})`;
       tx.update(concernRef, {
         status: 'resolved',
         outcomeType: input.outcomeType,
+        hasWarning,
+        warningText: cleanWarningText,
+        hasPrivilegeRestriction,
         decisionReason: cleanReason,
         resolutionNote: cleanReason,
         decidedBy: actor,
@@ -4436,18 +5087,23 @@ export async function amendJudgeCase(
         finalFineCoins: nextFineCoins,
         originalRestrictionMinutes: nextOrigRestMinutes,
         finalRestrictionMinutes: nextRestMinutes,
-        privilegeDescription: clampStr(input.privilegeDescription || '', 160),
+        privilegeDescription: cleanPrivilegeDesc,
         compensationCoins: nextCompCoins,
         linkedTxIds: linkedTxIds.slice(-20),
         auditTrail: nextAudit,
         updatedAt: serverTimestamp(),
       });
 
-      return { txId: createdTxId, deltaCoins: coinPlan.deltaCoins };
+      return { txId: createdTxId, deltaCoins: appliedDelta };
     });
   } catch (err) {
     if (err instanceof LedgerValidationError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/concerns/${concern.id}`);
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    handleFirestoreError(
+      new Error(`${baseMsg} [${debugStep}]`),
+      OperationType.WRITE,
+      `families/${familyId}/concerns/${concern.id}`
+    );
   }
 }
 

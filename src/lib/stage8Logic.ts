@@ -5,9 +5,15 @@ import {
   ConcernKind,
   FairnessConcern,
   GoodnessCategory,
+  HeroEvent,
+  HeroThumbDirection,
+  JudgeAdjustmentMode,
   JudgeAuditEntry,
+  JudgeCoinDirection,
+  JudgeCorrectionEntry,
   JudgeOutcomeType,
 } from '../types';
+import { applyHeroThumb, HeroState, HeroTransitionResult } from './heroScore';
 import { sanitizeIdSegment } from './ledgerLogic';
 
 // --- Part 1: Goodness Categories ---
@@ -177,6 +183,183 @@ export function appendJudgeAudit(
   if (entry.outcomeType) cleanEntry.outcomeType = entry.outcomeType;
   if (entry.txId) cleanEntry.txId = entry.txId;
   return [...list, cleanEntry].slice(-maxEntries);
+}
+
+// --- Part 2 (Outcomes): Independent Coins & Hero Score Adjustments + Corrections ---
+export const JUDGE_ADJUSTMENT_MODES: ReadonlyArray<{
+  value: JudgeAdjustmentMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'coins_only',
+    label: 'Coins only',
+    description: 'Award or deduct whole Coins with a reason.',
+  },
+  {
+    value: 'hero_only',
+    label: 'Hero Score only',
+    description: 'Record one thumbs up or one thumbs down linked to this case.',
+  },
+  {
+    value: 'both',
+    label: 'Both',
+    description: 'Apply both a Coin adjustment and one Hero Score thumb atomically.',
+  },
+  {
+    value: 'neither',
+    label: 'Neither',
+    description: 'Record a warning, explanation, apology, restriction, or resolved talk with no Coin or Hero change.',
+  },
+] as const;
+
+const ADJUSTMENT_MODE_LABELS: Record<JudgeAdjustmentMode, string> = {
+  coins_only: 'Coins only',
+  hero_only: 'Hero Score only',
+  both: 'Coins & Hero Score',
+  neither: 'Neither (no Coin or Hero change)',
+};
+
+export function getJudgeAdjustmentModeLabel(mode?: JudgeAdjustmentMode): string {
+  if (!mode) return 'Legacy decision';
+  return ADJUSTMENT_MODE_LABELS[mode] || mode;
+}
+
+export function adjustmentModeIncludesCoins(mode: JudgeAdjustmentMode): boolean {
+  return mode === 'coins_only' || mode === 'both';
+}
+
+export function adjustmentModeIncludesHero(mode: JudgeAdjustmentMode): boolean {
+  return mode === 'hero_only' || mode === 'both';
+}
+
+export function resolveJudgeAdjustmentMode(
+  includeCoins: boolean,
+  includeHero: boolean
+): JudgeAdjustmentMode {
+  if (includeCoins && includeHero) return 'both';
+  if (includeCoins) return 'coins_only';
+  if (includeHero) return 'hero_only';
+  return 'neither';
+}
+
+export interface JudgeCoinMovementPlan {
+  direction: JudgeCoinDirection;
+  requestedCoins: number;
+  actualCoins: number;
+  deltaCoins: number;
+  partial: boolean;
+  shortfallCoins: number;
+}
+
+/**
+ * Computes a whole-number Judge Coin award or deduction against the child's current balance.
+ * - Never allows a negative balance: if a deduction exceeds available Coins, takes only what's available.
+ * - Preserves both requested and actual amounts so partial deductions are recorded transparently.
+ */
+export function computeJudgeCoinMovement(params: {
+  direction: JudgeCoinDirection;
+  requestedCoins: number;
+  currentBalance: number;
+}): JudgeCoinMovementPlan {
+  const { direction, requestedCoins, currentBalance } = params;
+  if (!Number.isInteger(requestedCoins) || requestedCoins < 1 || requestedCoins > 100000) {
+    throw new Error('Enter a whole-number Coin amount of at least 1.');
+  }
+  const safeBalance = Math.max(0, Math.floor(Number.isFinite(currentBalance) ? currentBalance : 0));
+
+  if (direction === 'award') {
+    return {
+      direction,
+      requestedCoins,
+      actualCoins: requestedCoins,
+      deltaCoins: requestedCoins,
+      partial: false,
+      shortfallCoins: 0,
+    };
+  }
+
+  const actualCoins = Math.min(requestedCoins, safeBalance);
+  const shortfallCoins = requestedCoins - actualCoins;
+  return {
+    direction,
+    requestedCoins,
+    actualCoins,
+    deltaCoins: actualCoins > 0 ? -actualCoins : 0,
+    partial: shortfallCoins > 0,
+    shortfallCoins,
+  };
+}
+
+export type JudgeHeroCorrectionPlan =
+  | {
+      outcome: 'note_only';
+      reasonNote: string;
+    }
+  | {
+      outcome: 'opposite_thumb';
+      direction: HeroThumbDirection;
+      transition: HeroTransitionResult;
+    };
+
+/**
+ * Plans a correction for an earlier Judge Hero Score thumb without rewriting history:
+ * - If the original thumb had no effect at Level 1 (0 thumbs) or Level 5 (4 thumbs), records a correction note instead.
+ * - Otherwise applies one opposite thumb using current Hero Score track rules (may not exactly reverse an earlier level change).
+ */
+export function planJudgeHeroCorrection(
+  originalEvent: Pick<HeroEvent, 'direction' | 'changed' | 'levelAfter' | 'thumbsAfter'>,
+  currentHeroState: Pick<HeroState, 'level' | 'thumbs'>
+): JudgeHeroCorrectionPlan {
+  if (!originalEvent.changed) {
+    const limitLabel =
+      originalEvent.direction === 'up'
+        ? 'Level 5 (4 thumbs)'
+        : 'Level 1 (0 thumbs)';
+    return {
+      outcome: 'note_only',
+      reasonNote: `Original thumb had no effect at ${limitLabel}, so no opposite thumb was added — correction note recorded instead.`,
+    };
+  }
+  const oppositeDirection: HeroThumbDirection = originalEvent.direction === 'up' ? 'down' : 'up';
+  const transition = applyHeroThumb(currentHeroState, oppositeDirection);
+  return {
+    outcome: 'opposite_thumb',
+    direction: oppositeDirection,
+    transition,
+  };
+}
+
+export function appendJudgeCorrection(
+  existing: JudgeCorrectionEntry[] | undefined,
+  entry: JudgeCorrectionEntry,
+  maxEntries = 20
+): JudgeCorrectionEntry[] {
+  const list = Array.isArray(existing) ? existing : [];
+  const clean: JudgeCorrectionEntry = {
+    id: entry.id,
+    atIso: entry.atIso,
+    actor: entry.actor,
+    reason: entry.reason,
+    kind: entry.kind,
+  };
+  if (entry.targetTxId) clean.targetTxId = entry.targetTxId;
+  if (entry.coinTxId) clean.coinTxId = entry.coinTxId;
+  if (entry.coinDirection) clean.coinDirection = entry.coinDirection;
+  if (typeof entry.requestedCoins === 'number') clean.requestedCoins = entry.requestedCoins;
+  if (typeof entry.actualCoins === 'number') clean.actualCoins = entry.actualCoins;
+  if (typeof entry.coinPartial === 'boolean') clean.coinPartial = entry.coinPartial;
+  if (entry.targetHeroEventId) clean.targetHeroEventId = entry.targetHeroEventId;
+  if (entry.heroOutcome) clean.heroOutcome = entry.heroOutcome;
+  if (entry.heroDirection) clean.heroDirection = entry.heroDirection;
+  if (entry.heroEventId) clean.heroEventId = entry.heroEventId;
+  if (typeof entry.heroLevelBefore === 'number') clean.heroLevelBefore = entry.heroLevelBefore;
+  if (typeof entry.heroThumbsBefore === 'number') clean.heroThumbsBefore = entry.heroThumbsBefore;
+  if (typeof entry.heroLevelAfter === 'number') clean.heroLevelAfter = entry.heroLevelAfter;
+  if (typeof entry.heroThumbsAfter === 'number') clean.heroThumbsAfter = entry.heroThumbsAfter;
+  if (typeof entry.heroChanged === 'boolean') clean.heroChanged = entry.heroChanged;
+  if (entry.note) clean.note = entry.note;
+  return [...list, clean].slice(-maxEntries);
 }
 
 // --- Part 3: Gummy Adventures & Family Commitments ---
