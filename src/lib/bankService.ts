@@ -43,6 +43,9 @@ import {
   createActionKey,
   creditTxId,
   jobTxId,
+  judgeAmendTxId,
+  judgeCompTxId,
+  judgeFineTxId,
   nextLedgerSequence,
   openingTxId,
   reversalTxId,
@@ -53,6 +56,26 @@ import {
   validateCoinAmount,
   validateCreditRequest,
 } from './ledgerLogic';
+import {
+  applyGoodnessDelta,
+  applyShopDiscount,
+  clampGoodnessScore,
+  getJobGoodnessBonusPercent,
+  getJobGoodnessMultiplier,
+  GOODNESS_DEFAULT,
+  suggestJudgeConsequenceReduction,
+} from './goodness';
+import {
+  adventureCommitmentId,
+  appendJudgeAudit,
+  commitmentDisputeConcernId,
+  computeJudgeAmendmentCoinDelta,
+  DEFAULT_ADVENTURE_SUGGESTIONS,
+  getJudgeOutcomeLabel,
+  getWeekKeyForDate,
+  isParentInitiatedCase,
+  selectTwoAdventureSuggestions,
+} from './stage8Logic';
 import {
   calculateLockoutSeconds,
   hashNewPin,
@@ -84,6 +107,7 @@ import {
   ChildProfile,
   CoinTransaction,
   Commitment,
+  CommitmentHistoryEntry,
   CommitmentStatus,
   ConcernKind,
   ConcernStatus,
@@ -95,6 +119,8 @@ import {
   JobRecurrenceType,
   JobSeriesState,
   JobStatus,
+  JudgeAuditEntry,
+  JudgeOutcomeType,
   MiniBill,
   PinCredential,
   ShopCategory,
@@ -104,6 +130,7 @@ import {
   StarSavingOption,
   SweetBoostType,
   TransactionType,
+  WeeklyAdventureOffer,
 } from '../types';
 
 export class LedgerValidationError extends Error {
@@ -558,7 +585,7 @@ export async function createSampleFamily(
       avatarColor: 'emerald',
       age: 9,
       coinBalance: 48,
-      goodnessScore: 76,
+      goodnessScore: GOODNESS_DEFAULT,
       allowanceAmount: 15,
       allowanceDay: 'Sunday',
       nextAllowanceDate: nextAllowanceIso('Sunday'),
@@ -576,7 +603,7 @@ export async function createSampleFamily(
       avatarColor: 'coral',
       age: 6,
       coinBalance: 26,
-      goodnessScore: 62,
+      goodnessScore: GOODNESS_DEFAULT,
       allowanceAmount: 10,
       allowanceDay: 'Sunday',
       nextAllowanceDate: nextAllowanceIso('Sunday'),
@@ -638,7 +665,7 @@ export async function createSampleFamily(
       label: 'Summer Bike Bell Star',
       principalCoins: 20,
       baseRatePercent: 10,
-      goodnessBonusPercent: 5,
+      goodnessBonusPercent: 0,
       termDays: 14,
       startDate: addDaysIso(today, -6),
       maturesDate: addDaysIso(today, 8),
@@ -668,11 +695,13 @@ export async function createSampleFamily(
     });
     starter.set(doc(db, 'families', familyId, 'adventures', makeId('adv')), {
       ownerId,
-      title: 'Lantern Walk & Hot Cocoa',
-      description: 'A free evening walk around the park listening for owls.',
+      title: 'Feeding ducks',
+      description: 'Walk to the pond with oats or peas and watch the ducks.',
       scheduledDate: addDaysIso(today, 3),
       favoriteChildIds: [mayaId],
       status: 'upcoming',
+      inPool: true,
+      timesChosen: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -681,8 +710,9 @@ export async function createSampleFamily(
       childId: leoId,
       title: 'Read two bedtime stories together on Saturday',
       promisedBy: 'parent',
+      promisedByName: clampStr(parentDisplayName || 'Parent', 60),
       dueDate: addDaysIso(today, 2),
-      status: 'active',
+      status: 'scheduled',
       note: 'A promise kept both ways.',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -732,7 +762,7 @@ export async function addChild(
       avatarColor: input.avatarColor,
       age: clampInt(input.age, 1, 21),
       coinBalance: startingCheck.value,
-      goodnessScore: 60,
+      goodnessScore: GOODNESS_DEFAULT,
       allowanceAmount: clampInt(input.allowanceAmount, 0, 10000),
       allowanceDay: input.allowanceDay,
       nextAllowanceDate: nextAllowanceIso(input.allowanceDay),
@@ -1975,12 +2005,16 @@ export async function approveJobAndPay(
           ? options.sweetBoostValue
           : liveJob.sweetBoostValue ?? 0;
 
+      // Stage 8: apply modest, capped Goodness reward improvement (0..10%) while preserving explicit parent override
+      const goodnessMult = getJobGoodnessMultiplier(liveChild.goodnessScore);
+      const goodnessPct = getJobGoodnessBonusPercent(liveChild.goodnessScore);
+
       const calc = calculateJobPayout({
         baseRewardCoins: liveJob.rewardCoins,
         sweetBoostType: boostType,
         sweetBoostValue: boostValue,
         overrideRewardCoins: options.overrideRewardCoins,
-        goodnessMultiplier: 1, // Reserved hook for future Goodness stage
+        goodnessMultiplier: goodnessMult,
       });
 
       const resolvedTxId = calc.finalRewardCoins > 0 ? txId : '';
@@ -2019,6 +2053,18 @@ export async function approveJobAndPay(
           noteParts.push(`Double Sweet Boost (+${calc.boostCoins})`);
         } else if (calc.sweetBoostType === 'fixed' && calc.boostCoins > 0) {
           noteParts.push(`Sweet Boost (+${calc.boostCoins})`);
+        }
+        if (goodnessPct > 0 && !calc.overridden) {
+          const withoutGoodness = calculateJobPayout({
+            baseRewardCoins: liveJob.rewardCoins,
+            sweetBoostType: boostType,
+            sweetBoostValue: boostValue,
+            goodnessMultiplier: 1,
+          }).calculatedRewardCoins;
+          const goodnessExtra = Math.max(0, calc.calculatedRewardCoins - withoutGoodness);
+          if (goodnessExtra > 0) {
+            noteParts.push(`Goodness +${goodnessPct}% (+${goodnessExtra})`);
+          }
         }
         if (calc.overridden) {
           noteParts.push(`Adjusted from ${calc.calculatedRewardCoins} to ${calc.finalRewardCoins}`);
@@ -2560,11 +2606,13 @@ export async function claimStarSaving(
         throw new LedgerValidationError('Early withdrawal is turned off for this Star Saving.');
       }
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
+      // Stage 8: Evaluate Star Savings Goodness profit bonus AT MATURITY (never at purchase, never on early break)
+      const maturityGoodnessScore = early ? null : clampGoodnessScore(liveChild.goodnessScore);
       const calc = calculateStarContractPayout({
         principalCoins: liveSaving.principalCoins,
         multiplier: liveSaving.multiplier,
         baseRatePercent: liveSaving.baseRatePercent,
-        legacyLockedGoodnessBonusPercent: liveSaving.goodnessBonusPercent,
+        goodnessScoreAtMaturity: maturityGoodnessScore,
       });
       const payout = early ? liveSaving.principalCoins : calc.totalPayoutCoins;
       const profit = payout - liveSaving.principalCoins;
@@ -2577,17 +2625,29 @@ export async function claimStarSaving(
       const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
       const processedAtIso = new Date().toISOString();
 
-      tx.update(savingRef, {
+      const savingUpdate: Record<string, unknown> = {
         status: early ? 'withdrawn_early' : 'matured',
         actualPaidCoins: payout,
         processedAtIso,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (!early && maturityGoodnessScore !== null) {
+        savingUpdate.goodnessBonusPercent = calc.goodnessBonusPercent;
+        savingUpdate.goodnessScoreAtMaturity = maturityGoodnessScore;
+        savingUpdate.goodnessBonusOnProfitCoins = calc.goodnessBonusOnProfitCoins;
+      }
+
+      tx.update(savingRef, savingUpdate);
       tx.update(childRef, {
         coinBalance: transition.balanceAfter,
         lastLedgerSeq: nextSeq,
         updatedAt: serverTimestamp(),
       });
+      const maturityNote = early
+        ? 'Original deposit returned; profit forfeited for early withdrawal.'
+        : calc.goodnessBonusOnProfitCoins > 0
+        ? `Deposit + ${calc.baseProfitCoins} base profit + ${calc.goodnessBonusOnProfitCoins} Goodness profit bonus (${calc.goodnessBonusPercent}% at Goodness ${maturityGoodnessScore}).`
+        : `Deposit + ${profit} profit earned at maturity (Goodness ${maturityGoodnessScore}).`;
       tx.set(
         txRef,
         buildStage2TxPayload({
@@ -2602,9 +2662,7 @@ export async function claimStarSaving(
             early ? `Early Return: ${liveSaving.label}` : `Star Matured: ${liveSaving.label}`,
             80
           ),
-          note: early
-            ? 'Original deposit returned; profit forfeited for early withdrawal.'
-            : `Deposit + ${profit} profit earned at maturity.`,
+          note: clampStr(maturityNote, 200),
           authorizedBy,
           ledgerSeq: nextSeq,
           relatedEventId: saving.id,
@@ -2649,11 +2707,13 @@ export async function processDueStarMaturities(
           return 0;
         }
         const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
+        // Stage 8: Evaluate Goodness profit bonus at maturity
+        const maturityGoodnessScore = clampGoodnessScore(liveChild.goodnessScore);
         const calc = calculateStarContractPayout({
           principalCoins: liveSaving.principalCoins,
           multiplier: liveSaving.multiplier,
           baseRatePercent: liveSaving.baseRatePercent,
-          legacyLockedGoodnessBonusPercent: liveSaving.goodnessBonusPercent,
+          goodnessScoreAtMaturity: maturityGoodnessScore,
         });
         const total = calc.totalPayoutCoins;
         const transition = computeBalanceTransition(liveChild.coinBalance, total);
@@ -2662,6 +2722,9 @@ export async function processDueStarMaturities(
         tx.update(savingRef, {
           status: 'matured',
           actualPaidCoins: total,
+          goodnessBonusPercent: calc.goodnessBonusPercent,
+          goodnessScoreAtMaturity: maturityGoodnessScore,
+          goodnessBonusOnProfitCoins: calc.goodnessBonusOnProfitCoins,
           processedAtIso: new Date().toISOString(),
           updatedAt: serverTimestamp(),
         });
@@ -2670,6 +2733,10 @@ export async function processDueStarMaturities(
           lastLedgerSeq: nextSeq,
           updatedAt: serverTimestamp(),
         });
+        const maturityNote =
+          calc.goodnessBonusOnProfitCoins > 0
+            ? `Matured on ${liveSaving.maturesDate}; deposit + ${calc.baseProfitCoins} base profit + ${calc.goodnessBonusOnProfitCoins} Goodness bonus (${calc.goodnessBonusPercent}% at Goodness ${maturityGoodnessScore}).`
+            : `Matured on ${liveSaving.maturesDate}; deposit + ${calc.totalProfitCoins} profit paid.`;
         tx.set(
           txRef,
           buildStage2TxPayload({
@@ -2681,7 +2748,7 @@ export async function processDueStarMaturities(
             balanceBefore: transition.balanceBefore,
             balanceAfter: transition.balanceAfter,
             title: clampStr(`Star Matured: ${liveSaving.label}`, 80),
-            note: `Matured on ${liveSaving.maturesDate}; deposit + ${calc.totalProfitCoins} profit paid.`,
+            note: clampStr(maturityNote, 200),
             authorizedBy,
             ledgerSeq: nextSeq,
             relatedEventId: s.id,
@@ -2859,6 +2926,8 @@ export async function createShopRequest(
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
 
       let priceToDeduct = 0;
+      let appliedDiscountPercent = 0;
+      let appliedSavedCoins = 0;
       let itemSnapRef: ReturnType<typeof doc> | null = null;
       let itemNextRemaining: number | null = null;
       let title = clampStr(input.title, 80);
@@ -2882,7 +2951,16 @@ export async function createShopRequest(
         }
         title = liveItem.title;
         category = liveItem.category;
-        priceToDeduct = liveItem.isFree ? 0 : clampInt(liveItem.basePriceCoins, 0, 1000000);
+        if (liveItem.isFree || liveItem.basePriceCoins <= 0) {
+          priceToDeduct = 0;
+          appliedDiscountPercent = 0;
+        } else {
+          // Stage 8: Apply modest, capped Goodness Shop discount (0..10%, rounded to whole Coins)
+          const discounted = applyShopDiscount(liveItem.basePriceCoins, liveChild.goodnessScore);
+          priceToDeduct = discounted.finalPrice;
+          appliedDiscountPercent = discounted.discountPercent;
+          appliedSavedCoins = discounted.savedCoins;
+        }
         if (liveItem.quantityLimit !== null && liveItem.quantityLimit !== undefined) {
           const remaining = liveItem.quantityRemaining ?? liveItem.quantityLimit;
           itemNextRemaining = Math.max(0, remaining - 1);
@@ -2911,6 +2989,10 @@ export async function createShopRequest(
           lastLedgerSeq: nextSeq,
           updatedAt: serverTimestamp(),
         });
+        const shopNote =
+          appliedSavedCoins > 0
+            ? `Deducted when requested (saved ${appliedSavedCoins} via ${appliedDiscountPercent}% Goodness discount; refunded in full if declined).`
+            : 'Deducted when request was submitted (refunded in full if declined or cancelled).';
         tx.set(
           txRef,
           buildStage2TxPayload({
@@ -2922,7 +3004,7 @@ export async function createShopRequest(
             balanceBefore: transition.balanceBefore,
             balanceAfter: transition.balanceAfter,
             title: clampStr(`Shop: ${title}`, 80),
-            note: 'Deducted when request was submitted (refunded in full if declined or cancelled).',
+            note: clampStr(shopNote, 200),
             authorizedBy: liveChild.name,
             ledgerSeq: nextSeq,
             relatedEventId: reqId,
@@ -2944,7 +3026,7 @@ export async function createShopRequest(
         title,
         category,
         quotedPriceCoins,
-        discountPercent: 0,
+        discountPercent: appliedDiscountPercent,
         wishNote: clampStr(input.wishNote, 220),
         status: 'pending',
         decisionNote: '',
@@ -3155,30 +3237,108 @@ export async function cancelShopRequest(
   );
 }
 
-// --- Gummy Adventures ---
+// --- Gummy Adventures & Weekly Selection (Stage 8) ---
 export async function createAdventure(
   familyId: string,
   ownerId: string,
   input: {
     title: string;
     description: string;
-    scheduledDate: string;
+    scheduledDate?: string;
+    inPool?: boolean;
   }
 ): Promise<void> {
+  const cleanTitle = clampStr(input.title, 80);
+  if (!cleanTitle) {
+    throw new LedgerValidationError('Please enter a title for the free adventure suggestion.');
+  }
   const advId = makeId('adv');
   try {
     await setDoc(doc(db, 'families', familyId, 'adventures', advId), {
       ownerId,
-      title: clampStr(input.title, 80),
-      description: clampStr(input.description, 240),
-      scheduledDate: input.scheduledDate || addDaysIso(todayIso(), 2),
+      title: cleanTitle,
+      description: clampStr(input.description || '', 240),
+      scheduledDate:
+        input.scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(input.scheduledDate)
+          ? input.scheduledDate
+          : addDaysIso(todayIso(), 2),
       favoriteChildIds: [],
       status: 'upcoming',
+      inPool: input.inPool !== false,
+      timesChosen: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `families/${familyId}/adventures/${advId}`);
+  }
+}
+
+export async function seedStarterAdventures(
+  familyId: string,
+  ownerId: string,
+  existingAdventures: Adventure[]
+): Promise<number> {
+  const existingTitles = new Set(existingAdventures.map((a) => a.title.trim().toLowerCase()));
+  const toCreate = DEFAULT_ADVENTURE_SUGGESTIONS.filter(
+    (s) => !existingTitles.has(s.title.trim().toLowerCase())
+  );
+  if (toCreate.length === 0) return 0;
+
+  const batch = writeBatch(db);
+  const defaultDate = addDaysIso(todayIso(), 3);
+  for (const idea of toCreate) {
+    const advId = makeId('adv');
+    batch.set(doc(db, 'families', familyId, 'adventures', advId), {
+      ownerId,
+      title: clampStr(idea.title, 80),
+      description: clampStr(idea.description, 240),
+      scheduledDate: defaultDate,
+      favoriteChildIds: [],
+      status: 'upcoming',
+      inPool: true,
+      timesChosen: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await batch.commit();
+    return toCreate.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `families/${familyId}/adventures`);
+  }
+}
+
+export async function updateAdventurePoolItem(
+  familyId: string,
+  adv: Adventure,
+  patch: {
+    title?: string;
+    description?: string;
+    scheduledDate?: string;
+    inPool?: boolean;
+    status?: 'upcoming' | 'done';
+  }
+): Promise<void> {
+  const cleanTitle = patch.title !== undefined ? clampStr(patch.title, 80) : adv.title;
+  if (!cleanTitle) {
+    throw new LedgerValidationError('Adventure title cannot be empty.');
+  }
+  try {
+    await updateDoc(doc(db, 'families', familyId, 'adventures', adv.id), {
+      title: cleanTitle,
+      description: clampStr(patch.description ?? adv.description, 240),
+      scheduledDate:
+        patch.scheduledDate && /^\d{4}-\d{2}-\d{2}$/.test(patch.scheduledDate)
+          ? patch.scheduledDate
+          : adv.scheduledDate,
+      status: patch.status ?? adv.status,
+      inPool: patch.inPool !== undefined ? Boolean(patch.inPool) : adv.inPool !== false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}/adventures/${adv.id}`);
   }
 }
 
@@ -3206,17 +3366,7 @@ export async function setAdventureStatus(
   adv: Adventure,
   status: 'upcoming' | 'done'
 ): Promise<void> {
-  try {
-    await updateDoc(doc(db, 'families', familyId, 'adventures', adv.id), {
-      title: adv.title,
-      description: adv.description,
-      scheduledDate: adv.scheduledDate,
-      status,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}/adventures/${adv.id}`);
-  }
+  await updateAdventurePoolItem(familyId, adv, { status });
 }
 
 export async function deleteAdventure(familyId: string, advId: string): Promise<void> {
@@ -3227,7 +3377,241 @@ export async function deleteAdventure(familyId: string, advId: string): Promise<
   }
 }
 
-// --- Family Commitments ---
+/**
+ * Picks 2 non-repeating suggestions from the parent-managed adventure pool and offers them to a child.
+ */
+export async function offerWeeklyAdventures(
+  familyId: string,
+  childId: string,
+  adventures: Adventure[],
+  offeredBy: string,
+  excludeIds: string[] = []
+): Promise<WeeklyAdventureOffer> {
+  const picked = selectTwoAdventureSuggestions(adventures, excludeIds);
+  if (picked.length < 2) {
+    throw new LedgerValidationError(
+      'Add at least 2 free activity suggestions in the pool before offering a weekly choice.'
+    );
+  }
+  const nowIso = new Date().toISOString();
+  const weekKey = getWeekKeyForDate(todayIso());
+  const offer: WeeklyAdventureOffer = {
+    weekKey,
+    childId,
+    optionIds: [picked[0].id, picked[1].id],
+    status: 'offered',
+    offeredBy: cleanAuthBy(offeredBy),
+    offeredAtIso: nowIso,
+  };
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'families', familyId), {
+    weeklyAdventureOffer: offer,
+    updatedAt: serverTimestamp(),
+  });
+  for (const adv of picked) {
+    batch.update(doc(db, 'families', familyId, 'adventures', adv.id), {
+      lastOfferedAtIso: nowIso,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await batch.commit();
+    return offer;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}`);
+  }
+}
+
+/**
+ * Child chooses 1 of the 2 offered weekly suggestions. The unselected suggestion remains in the pool.
+ */
+export async function chooseWeeklyAdventure(
+  familyId: string,
+  childId: string,
+  chosenAdventureId: string
+): Promise<WeeklyAdventureOffer> {
+  const famRef = doc(db, 'families', familyId);
+  try {
+    return await runTransaction(db, async (tx) => {
+      const famSnap = await tx.get(famRef);
+      if (!famSnap.exists()) {
+        throw new LedgerValidationError('Family record could not be found.');
+      }
+      const fam = famSnap.data() as Omit<Family, 'id'>;
+      const offer = fam.weeklyAdventureOffer;
+      if (!offer || offer.status !== 'offered') {
+        throw new LedgerValidationError('There is no open weekly adventure choice right now.');
+      }
+      if (offer.childId && offer.childId !== childId) {
+        throw new LedgerValidationError('This weekly choice is currently set for another child.');
+      }
+      if (!offer.optionIds.includes(chosenAdventureId)) {
+        throw new LedgerValidationError('Please choose one of the two offered suggestions.');
+      }
+      const updatedOffer: WeeklyAdventureOffer = {
+        ...offer,
+        chosenAdventureId,
+        chosenByChildId: childId,
+        status: 'child_chosen',
+      };
+      tx.update(famRef, {
+        weeklyAdventureOffer: updatedOffer,
+        updatedAt: serverTimestamp(),
+      });
+      return updatedOffer;
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}`);
+  }
+}
+
+/**
+ * Parent confirms a suitable day for the child's chosen weekly adventure and atomically creates
+ * a deterministic Family Commitment (preventing duplicate activity commitments).
+ */
+export async function confirmWeeklyAdventureCommitment(
+  familyId: string,
+  ownerId: string,
+  chosenAdventure: Adventure,
+  childId: string,
+  confirmedDate: string,
+  confirmedBy: string,
+  explanation = ''
+): Promise<{ commitmentId: string; duplicate: boolean }> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(confirmedDate)) {
+    throw new LedgerValidationError('Please pick a valid date for this family commitment.');
+  }
+  const famRef = doc(db, 'families', familyId);
+  const advRef = doc(db, 'families', familyId, 'adventures', chosenAdventure.id);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const [famSnap, advSnap] = await Promise.all([tx.get(famRef), tx.get(advRef)]);
+      if (!famSnap.exists()) {
+        throw new LedgerValidationError('Family record could not be found.');
+      }
+      const fam = famSnap.data() as Omit<Family, 'id'>;
+      const offer = fam.weeklyAdventureOffer;
+      const weekKey = offer?.weekKey || getWeekKeyForDate(confirmedDate);
+      const commId = adventureCommitmentId(weekKey, childId, chosenAdventure.id);
+      const commRef = doc(db, 'families', familyId, 'commitments', commId);
+      const commSnap = await tx.get(commRef);
+
+      if (commSnap.exists()) {
+        return { commitmentId: commId, duplicate: true };
+      }
+
+      const nowIso = new Date().toISOString();
+      const cleanActor = cleanAuthBy(confirmedBy);
+      const cleanExplanation = clampStr(explanation, 240);
+      const initHistory: CommitmentHistoryEntry[] = [
+        {
+          atIso: nowIso,
+          actor: cleanActor,
+          status: 'scheduled',
+          note: clampStr(
+            cleanExplanation || `Confirmed weekly Gummy Adventure for ${confirmedDate}.`,
+            200
+          ),
+        },
+      ];
+
+      tx.set(commRef, {
+        ownerId,
+        childId,
+        title: clampStr(chosenAdventure.title, 100),
+        promisedBy: 'parent',
+        promisedByName: cleanActor,
+        dueDate: confirmedDate,
+        status: 'scheduled',
+        note: clampStr(chosenAdventure.description || 'Weekly Gummy Adventure promise.', 220),
+        adventureId: chosenAdventure.id,
+        explanation: cleanExplanation,
+        parentConfirmed: false,
+        childConfirmed: false,
+        disputed: false,
+        history: initHistory,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (advSnap.exists()) {
+        const liveAdv = advSnap.data() as Omit<Adventure, 'id'>;
+        tx.update(advRef, {
+          scheduledDate: confirmedDate,
+          lastChosenAtIso: nowIso,
+          timesChosen: (liveAdv.timesChosen || 0) + 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (offer) {
+        const confirmedOffer: WeeklyAdventureOffer = {
+          ...offer,
+          chosenAdventureId: chosenAdventure.id,
+          chosenByChildId: childId,
+          confirmedDate,
+          commitmentId: commId,
+          status: 'confirmed',
+        };
+        tx.update(famRef, {
+          weeklyAdventureOffer: confirmedOffer,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return { commitmentId: commId, duplicate: false };
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/commitments`);
+  }
+}
+
+/**
+ * Parent skips the current week's adventure with a calm explanation (weather, illness, busy week — never punishment).
+ */
+export async function skipWeeklyAdventure(
+  familyId: string,
+  reason: string,
+  actorName: string
+): Promise<void> {
+  const cleanReason = clampStr(reason, 220);
+  if (!cleanReason) {
+    throw new LedgerValidationError('Please add a brief explanation for skipping this week.');
+  }
+  const famRef = doc(db, 'families', familyId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const famSnap = await tx.get(famRef);
+      if (!famSnap.exists()) {
+        throw new LedgerValidationError('Family record could not be found.');
+      }
+      const fam = famSnap.data() as Omit<Family, 'id'>;
+      const existing = fam.weeklyAdventureOffer;
+      const skippedOffer: WeeklyAdventureOffer = {
+        weekKey: existing?.weekKey || getWeekKeyForDate(todayIso()),
+        childId: existing?.childId || '',
+        optionIds: existing?.optionIds || [],
+        status: 'skipped',
+        offeredBy: cleanAuthBy(actorName),
+        offeredAtIso: existing?.offeredAtIso || new Date().toISOString(),
+        skipReason: cleanReason,
+      };
+      tx.update(famRef, {
+        weeklyAdventureOffer: skippedOffer,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}`);
+  }
+}
+
+// --- Family Commitments (Stage 8) ---
 export async function createCommitment(
   familyId: string,
   ownerId: string,
@@ -3235,23 +3619,58 @@ export async function createCommitment(
     childId: string;
     title: string;
     promisedBy: 'parent' | 'child';
+    promisedByName?: string;
     dueDate: string;
     note: string;
+    status?: CommitmentStatus;
+    adventureId?: string;
+    explanation?: string;
   }
-): Promise<void> {
+): Promise<string> {
+  const cleanTitle = clampStr(input.title, 100);
+  if (!cleanTitle) {
+    throw new LedgerValidationError('Please describe what is being promised.');
+  }
   const commId = makeId('com');
+  const dueDate =
+    input.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)
+      ? input.dueDate
+      : addDaysIso(todayIso(), 3);
+  const initialStatus: CommitmentStatus = input.status || 'scheduled';
+  const actor = cleanAuthBy(
+    input.promisedByName || (input.promisedBy === 'parent' ? 'Parent' : 'Child')
+  );
+  const nowIso = new Date().toISOString();
+  const payload: Record<string, unknown> = {
+    ownerId,
+    childId: input.childId,
+    title: cleanTitle,
+    promisedBy: input.promisedBy,
+    promisedByName: actor,
+    dueDate,
+    status: initialStatus,
+    note: clampStr(input.note || '', 220),
+    explanation: clampStr(input.explanation || '', 240),
+    parentConfirmed: false,
+    childConfirmed: false,
+    disputed: false,
+    history: [
+      {
+        atIso: nowIso,
+        actor,
+        status: initialStatus,
+        note: clampStr(input.explanation || input.note || 'Family commitment created.', 200),
+      },
+    ],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.adventureId) {
+    payload.adventureId = clampStr(input.adventureId, 80);
+  }
   try {
-    await setDoc(doc(db, 'families', familyId, 'commitments', commId), {
-      ownerId,
-      childId: input.childId,
-      title: clampStr(input.title, 100),
-      promisedBy: input.promisedBy,
-      dueDate: input.dueDate || addDaysIso(todayIso(), 3),
-      status: 'active',
-      note: clampStr(input.note, 220),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'families', familyId, 'commitments', commId), payload);
+    return commId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `families/${familyId}/commitments/${commId}`);
   }
@@ -3261,18 +3680,224 @@ export async function updateCommitmentStatus(
   familyId: string,
   comm: Commitment,
   status: CommitmentStatus,
-  note?: string
+  note?: string,
+  options?: {
+    dueDate?: string;
+    explanation?: string;
+    actorName?: string;
+  }
 ): Promise<void> {
-  try {
-    await updateDoc(doc(db, 'families', familyId, 'commitments', comm.id), {
-      title: comm.title,
-      dueDate: comm.dueDate,
+  const nextDue =
+    options?.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(options.dueDate)
+      ? options.dueDate
+      : comm.dueDate;
+  const cleanExplanation = clampStr(
+    options?.explanation !== undefined ? options.explanation : comm.explanation || '',
+    240
+  );
+  const actor = cleanAuthBy(options?.actorName || 'Parent');
+  const nextHistory: CommitmentHistoryEntry[] = [
+    ...(Array.isArray(comm.history) ? comm.history : []),
+    {
+      atIso: new Date().toISOString(),
+      actor,
       status,
-      note: clampStr(note !== undefined ? note : comm.note, 220),
-      updatedAt: serverTimestamp(),
-    });
+      note: clampStr(
+        options?.explanation || note || `Updated status to ${status}.`,
+        200
+      ),
+    },
+  ].slice(-20);
+
+  const patch: Record<string, unknown> = {
+    title: comm.title,
+    dueDate: nextDue,
+    status,
+    note: clampStr(note !== undefined ? note : comm.note, 220),
+    explanation: cleanExplanation,
+    history: nextHistory,
+    updatedAt: serverTimestamp(),
+  };
+  if (status === 'completed' || status === 'kept') {
+    patch.parentConfirmed = true;
+    patch.parentConfirmedAtIso = new Date().toISOString();
+  }
+  try {
+    await updateDoc(doc(db, 'families', familyId, 'commitments', comm.id), patch);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}/commitments/${comm.id}`);
+  }
+}
+
+/**
+ * Parent reschedules/postpones or cancels a commitment with a calm explanation (illness, weather, etc.).
+ */
+export async function rescheduleOrCancelCommitment(
+  familyId: string,
+  comm: Commitment,
+  input: {
+    status: 'scheduled' | 'postponed' | 'cancelled';
+    newDueDate?: string;
+    explanation: string;
+    actorName: string;
+  }
+): Promise<void> {
+  const cleanExp = clampStr(input.explanation, 240);
+  if (!cleanExp) {
+    throw new LedgerValidationError('Please add a brief explanation for the change.');
+  }
+  const nextDue =
+    input.newDueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.newDueDate)
+      ? input.newDueDate
+      : comm.dueDate;
+  await updateCommitmentStatus(familyId, comm, input.status, comm.note, {
+    dueDate: nextDue,
+    explanation: cleanExp,
+    actorName: input.actorName,
+  });
+}
+
+/**
+ * Both parent and child can confirm whether a commitment was fulfilled.
+ */
+export async function confirmCommitmentFulfilled(
+  familyId: string,
+  comm: Commitment,
+  actorRole: 'parent' | 'child',
+  actorName: string
+): Promise<void> {
+  const commRef = doc(db, 'families', familyId, 'commitments', comm.id);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(commRef);
+      if (!snap.exists()) {
+        throw new LedgerValidationError('Family commitment could not be found.');
+      }
+      const live = snap.data() as Omit<Commitment, 'id'>;
+      const nowIso = new Date().toISOString();
+      const actor = cleanAuthBy(actorName);
+      const nextParentConfirmed = actorRole === 'parent' ? true : Boolean(live.parentConfirmed);
+      const nextChildConfirmed = actorRole === 'child' ? true : Boolean(live.childConfirmed);
+      const nextHistory: CommitmentHistoryEntry[] = [
+        ...(Array.isArray(live.history) ? live.history : []),
+        {
+          atIso: nowIso,
+          actor,
+          status: 'completed' as const,
+          note:
+            actorRole === 'parent'
+              ? 'Parent confirmed this commitment happened.'
+              : 'Child confirmed this commitment happened.',
+        },
+      ].slice(-20);
+
+      const patch: Record<string, unknown> = {
+        status: 'completed',
+        parentConfirmed: nextParentConfirmed,
+        childConfirmed: nextChildConfirmed,
+        history: nextHistory,
+        updatedAt: serverTimestamp(),
+      };
+      if (actorRole === 'parent') {
+        patch.parentConfirmedAtIso = nowIso;
+      } else {
+        patch.childConfirmedAtIso = nowIso;
+      }
+      tx.update(commRef, patch);
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}/commitments/${comm.id}`);
+  }
+}
+
+/**
+ * Child can dispute a commitment (even if the parent already marked it completed),
+ * creating a single deterministic Gummy Judge concern so disagreements are handled fairly without duplicates.
+ */
+export async function disputeCommitmentToJudge(
+  familyId: string,
+  ownerId: string,
+  comm: Commitment,
+  child: ChildProfile,
+  reason: string
+): Promise<{ concernId: string; duplicate: boolean }> {
+  const cleanReason = clampStr(reason, 360);
+  if (!cleanReason) {
+    throw new LedgerValidationError('Please explain what happened from your point of view.');
+  }
+  const concernId = commitmentDisputeConcernId(comm.id);
+  const commRef = doc(db, 'families', familyId, 'commitments', comm.id);
+  const concernRef = doc(db, 'families', familyId, 'concerns', concernId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const [commSnap, concernSnap] = await Promise.all([tx.get(commRef), tx.get(concernRef)]);
+      if (!commSnap.exists()) {
+        throw new LedgerValidationError('Family commitment could not be found.');
+      }
+      if (concernSnap.exists()) {
+        return { concernId, duplicate: true };
+      }
+      const liveComm = commSnap.data() as Omit<Commitment, 'id'>;
+      if (liveComm.status === 'cancelled') {
+        throw new LedgerValidationError('Cancelled commitments cannot be disputed.');
+      }
+      const nowIso = new Date().toISOString();
+      const today = todayIso();
+      const nextHistory: CommitmentHistoryEntry[] = [
+        ...(Array.isArray(liveComm.history) ? liveComm.history : []),
+        {
+          atIso: nowIso,
+          actor: clampStr(child.name, 60),
+          status: 'needs_talk' as const,
+          note: clampStr(`Disputed by ${child.name}: ${cleanReason}`, 200),
+        },
+      ].slice(-20);
+
+      tx.update(commRef, {
+        status: 'needs_talk',
+        disputed: true,
+        disputeReason: clampStr(cleanReason, 240),
+        disputedAtIso: nowIso,
+        linkedConcernId: concernId,
+        history: nextHistory,
+        updatedAt: serverTimestamp(),
+      });
+
+      const auditEntry: JudgeAuditEntry = {
+        atIso: nowIso,
+        actor: clampStr(child.name, 60),
+        action: 'created',
+        summary: clampStr(
+          `Disputed family commitment "${liveComm.title}" (scheduled ${liveComm.dueDate}).`,
+          240
+        ),
+      };
+
+      tx.set(concernRef, {
+        ownerId,
+        childId: child.id,
+        initiatedBy: 'child',
+        kind: liveComm.adventureId ? 'Missed Activity' : 'Broken Family Promise',
+        title: clampStr(`Commitment dispute: ${liveComm.title}`, 100),
+        details: clampStr(cleanReason, 400),
+        issueDate: today,
+        raisedBy: clampStr(child.name, 60),
+        relatedCommitmentId: comm.id,
+        status: 'open',
+        resolutionNote: '',
+        linkedTxIds: [],
+        auditTrail: [auditEntry],
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      return { concernId, duplicate: false };
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/concerns/${concernId}`);
   }
 }
 
@@ -3284,7 +3909,7 @@ export async function deleteCommitment(familyId: string, commId: string): Promis
   }
 }
 
-// --- Fairness Concerns (Gummy Judge) ---
+// --- Gummy Judge (Stage 8: Parent Issues & Child Concerns with Audit Trail) ---
 export async function createConcern(
   familyId: string,
   ownerId: string,
@@ -3293,23 +3918,534 @@ export async function createConcern(
     kind: ConcernKind;
     title: string;
     details: string;
+    raisedBy?: string;
+    issueDate?: string;
+    relatedCommitmentId?: string;
   }
-): Promise<void> {
+): Promise<string> {
+  const cleanTitle = clampStr(input.title, 100);
+  const cleanDetails = clampStr(input.details, 400);
+  if (!cleanTitle || !cleanDetails) {
+    throw new LedgerValidationError('Please enter a short summary and explain what happened.');
+  }
   const concernId = makeId('con');
+  const nowIso = new Date().toISOString();
+  const actor = cleanAuthBy(input.raisedBy || 'Child');
+  const issueDate =
+    input.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.issueDate) ? input.issueDate : todayIso();
+  const payload: Record<string, unknown> = {
+    ownerId,
+    childId: input.childId,
+    initiatedBy: 'child',
+    kind: input.kind,
+    title: cleanTitle,
+    details: cleanDetails,
+    issueDate,
+    raisedBy: actor,
+    status: 'open',
+    resolutionNote: '',
+    linkedTxIds: [],
+    auditTrail: [
+      {
+        atIso: nowIso,
+        actor,
+        action: 'created',
+        summary: clampStr(`Child raised concern (${input.kind}): ${cleanTitle}`, 240),
+      },
+    ],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (input.relatedCommitmentId) {
+    payload.relatedCommitmentId = clampStr(input.relatedCommitmentId, 128);
+  }
+  try {
+    await setDoc(doc(db, 'families', familyId, 'concerns', concernId), payload);
+    return concernId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `families/${familyId}/concerns/${concernId}`);
+  }
+}
+
+export async function createParentJudgeIssue(
+  familyId: string,
+  ownerId: string,
+  input: {
+    childId: string;
+    title: string;
+    details: string;
+    raisedBy: string;
+    issueDate?: string;
+  }
+): Promise<string> {
+  const cleanTitle = clampStr(input.title, 100);
+  const cleanDetails = clampStr(input.details, 400);
+  if (!cleanTitle || !cleanDetails) {
+    throw new LedgerValidationError('Please describe the issue and explain what happened.');
+  }
+  const concernId = makeId('con');
+  const nowIso = new Date().toISOString();
+  const actor = cleanAuthBy(input.raisedBy);
+  const issueDate =
+    input.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.issueDate) ? input.issueDate : todayIso();
   try {
     await setDoc(doc(db, 'families', familyId, 'concerns', concernId), {
       ownerId,
       childId: input.childId,
-      kind: input.kind,
-      title: clampStr(input.title, 100),
-      details: clampStr(input.details, 400),
+      initiatedBy: 'parent',
+      kind: 'Parent Issue',
+      title: cleanTitle,
+      details: cleanDetails,
+      issueDate,
+      raisedBy: actor,
       status: 'open',
       resolutionNote: '',
+      linkedTxIds: [],
+      auditTrail: [
+        {
+          atIso: nowIso,
+          actor,
+          action: 'created',
+          summary: clampStr(`Parent raised issue: ${cleanTitle}`, 240),
+        },
+      ],
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    return concernId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `families/${familyId}/concerns/${concernId}`);
+  }
+}
+
+/**
+ * Child submits their side of the story on a parent-raised Judge issue.
+ */
+export async function submitChildJudgeResponse(
+  familyId: string,
+  concernId: string,
+  childName: string,
+  responseText: string
+): Promise<void> {
+  const cleanResp = clampStr(responseText, 400);
+  if (!cleanResp) {
+    throw new LedgerValidationError('Please write your response before submitting.');
+  }
+  const concernRef = doc(db, 'families', familyId, 'concerns', concernId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(concernRef);
+      if (!snap.exists()) {
+        throw new LedgerValidationError('Judge case could not be found.');
+      }
+      const live = snap.data() as Omit<FairnessConcern, 'id'>;
+      if (live.status === 'resolved') {
+        throw new LedgerValidationError('This case has already been decided.');
+      }
+      const nowIso = new Date().toISOString();
+      const actor = cleanAuthBy(childName);
+      const nextAudit = appendJudgeAudit(live.auditTrail, {
+        atIso: nowIso,
+        actor,
+        action: 'child_response',
+        summary: clampStr(`Child submitted response: ${cleanResp}`, 240),
+      });
+      tx.update(concernRef, {
+        childResponse: cleanResp,
+        childRespondedAtIso: nowIso,
+        status: 'child_responded',
+        auditTrail: nextAudit,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}/concerns/${concernId}`);
+  }
+}
+
+export interface JudgeDecisionInput {
+  outcomeType: JudgeOutcomeType;
+  decisionReason: string;
+  decidedBy: string;
+  actionKey: string;
+  /** Parent-issue fine fields (original vs Goodness-suggested vs explicitly confirmed final) */
+  originalFineCoins?: number;
+  finalFineCoins?: number;
+  /** Parent-issue privilege restriction fields (record only; never pretends to lock devices) */
+  originalRestrictionMinutes?: number;
+  finalRestrictionMinutes?: number;
+  privilegeDescription?: string;
+  /** Child-concern small Coin compensation */
+  compensationCoins?: number;
+}
+
+/**
+ * Parent records the final decision on a Gummy Judge case (either a parent-raised issue
+ * or a child-raised concern). Coin deductions/compensations execute atomically through
+ * the existing immutable ledger and never allow a negative Coin balance.
+ */
+export async function decideJudgeCase(
+  familyId: string,
+  ownerId: string,
+  concern: FairnessConcern,
+  child: ChildProfile,
+  input: JudgeDecisionInput
+): Promise<{ txId: string | null; balanceAfter: number | null }> {
+  const cleanReason = clampStr(input.decisionReason, 300);
+  if (!cleanReason) {
+    throw new LedgerValidationError('Please record a clear reason for this Judge decision.');
+  }
+  const actor = cleanAuthBy(input.decidedBy);
+  const actionKey = input.actionKey?.trim() || createActionKey('jdg');
+  const parentCase = isParentInitiatedCase(concern);
+
+  const fineCoins =
+    parentCase && input.outcomeType === 'coin_deduction'
+      ? clampInt(input.finalFineCoins ?? 0, 0, 100000)
+      : 0;
+  const origFineCoins =
+    parentCase && input.outcomeType === 'coin_deduction'
+      ? clampInt(input.originalFineCoins ?? fineCoins, 0, 100000)
+      : 0;
+  const restMinutes =
+    parentCase && input.outcomeType === 'privilege_restriction'
+      ? clampInt(input.finalRestrictionMinutes ?? 0, 0, 43200)
+      : 0;
+  const origRestMinutes =
+    parentCase && input.outcomeType === 'privilege_restriction'
+      ? clampInt(input.originalRestrictionMinutes ?? restMinutes, 0, 43200)
+      : 0;
+  const compCoins =
+    !parentCase && input.outcomeType === 'coin_compensation'
+      ? clampInt(input.compensationCoins ?? 0, 0, 100000)
+      : 0;
+
+  if (parentCase && input.outcomeType === 'coin_deduction' && fineCoins <= 0) {
+    throw new LedgerValidationError('Enter a whole-number Coin deduction of at least 1 Coin.');
+  }
+  if (!parentCase && input.outcomeType === 'coin_compensation' && compCoins <= 0) {
+    throw new LedgerValidationError('Enter a whole-number Coin compensation of at least 1 Coin.');
+  }
+
+  const concernRef = doc(db, 'families', familyId, 'concerns', concern.id);
+  const childRef = doc(db, 'families', familyId, 'children', child.id);
+  const coinDelta = parentCase ? -fineCoins : compCoins;
+  const txId =
+    coinDelta < 0
+      ? judgeFineTxId(concern.id, actionKey)
+      : coinDelta > 0
+      ? judgeCompTxId(concern.id, actionKey)
+      : null;
+  const txRef = txId ? doc(db, 'families', familyId, 'transactions', txId) : null;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const reads = [tx.get(concernRef), tx.get(childRef)];
+      if (txRef) reads.push(tx.get(txRef));
+      const [concernSnap, childSnap, txSnap] = await Promise.all(reads);
+
+      if (!concernSnap.exists() || !childSnap.exists()) {
+        throw new LedgerValidationError('Judge case or child profile could not be found.');
+      }
+      const liveConcern = concernSnap.data() as Omit<FairnessConcern, 'id'>;
+      if (liveConcern.status === 'resolved') {
+        throw new LedgerValidationError(
+          'This case is already decided. Use Amend Decision to update it with an audit trail.'
+        );
+      }
+      if (txSnap && txSnap.exists()) {
+        return { txId, balanceAfter: null };
+      }
+
+      const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
+      const suggestion = suggestJudgeConsequenceReduction({
+        goodnessScore: liveChild.goodnessScore,
+        proposedFineCoins: origFineCoins,
+        proposedRestrictionMinutes: origRestMinutes,
+      });
+
+      const nowIso = new Date().toISOString();
+      let balanceAfter: number | null = null;
+      const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
+
+      if (coinDelta !== 0 && txRef && txId) {
+        let transition;
+        try {
+          transition = computeBalanceTransition(liveChild.coinBalance, coinDelta);
+        } catch {
+          throw new LedgerValidationError(
+            coinDelta < 0
+              ? `Cannot deduct ${Math.abs(coinDelta)} Coins — ${liveChild.name} only has ${liveChild.coinBalance} Coins (balances cannot go below 0).`
+              : 'Cannot apply Coin compensation.'
+          );
+        }
+        const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
+        balanceAfter = transition.balanceAfter;
+        linkedTxIds.push(txId);
+
+        tx.update(childRef, {
+          coinBalance: transition.balanceAfter,
+          lastLedgerSeq: nextSeq,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(
+          txRef,
+          buildStage2TxPayload({
+            ownerId,
+            childId: child.id,
+            character: 'judge',
+            type: coinDelta < 0 ? 'fine' : 'compensation',
+            amountCoins: transition.amountCoins,
+            balanceBefore: transition.balanceBefore,
+            balanceAfter: transition.balanceAfter,
+            title: clampStr(
+              coinDelta < 0
+                ? `Judge: ${liveConcern.title}`
+                : `Judge Compensation: ${liveConcern.title}`,
+              80
+            ),
+            note: clampStr(
+              coinDelta < 0 && origFineCoins !== fineCoins
+                ? `${cleanReason} (Proposed ${origFineCoins}, Goodness-suggested ${suggestion.suggestedFineCoins}, confirmed ${fineCoins}).`
+                : cleanReason,
+              200
+            ),
+            authorizedBy: actor,
+            ledgerSeq: nextSeq,
+            relatedEventId: concern.id,
+          })
+        );
+      }
+
+      const summaryParts = [`Decision: ${getJudgeOutcomeLabel(input.outcomeType)}`];
+      if (fineCoins > 0) {
+        summaryParts.push(
+          origFineCoins !== fineCoins
+            ? `Fine ${fineCoins} Coins (proposed ${origFineCoins}, suggested ${suggestion.suggestedFineCoins})`
+            : `Fine ${fineCoins} Coins`
+        );
+      }
+      if (restMinutes > 0) {
+        summaryParts.push(
+          `Privilege record ${restMinutes} min${
+            input.privilegeDescription ? ` (${clampStr(input.privilegeDescription, 60)})` : ''
+          }`
+        );
+      }
+      if (compCoins > 0) {
+        summaryParts.push(`Compensation +${compCoins} Coins`);
+      }
+
+      const nextAudit = appendJudgeAudit(liveConcern.auditTrail, {
+        atIso: nowIso,
+        actor,
+        action: 'decided',
+        outcomeType: input.outcomeType,
+        summary: clampStr(`${summaryParts.join(' · ')} — ${cleanReason}`, 240),
+        txId: txId || undefined,
+      });
+
+      const updatePayload: Record<string, unknown> = {
+        status: 'resolved',
+        outcomeType: input.outcomeType,
+        decisionReason: cleanReason,
+        resolutionNote: cleanReason,
+        decidedBy: actor,
+        decidedAtIso: nowIso,
+        originalFineCoins: origFineCoins,
+        suggestedFineCoins: suggestion.suggestedFineCoins,
+        finalFineCoins: fineCoins,
+        originalRestrictionMinutes: origRestMinutes,
+        suggestedRestrictionMinutes: suggestion.suggestedRestrictionMinutes,
+        finalRestrictionMinutes: restMinutes,
+        privilegeDescription: clampStr(input.privilegeDescription || '', 160),
+        goodnessScoreAtDecision: suggestion.goodnessScore,
+        goodnessReductionPercent: suggestion.reductionPercent,
+        compensationCoins: compCoins,
+        linkedTxIds: linkedTxIds.slice(-20),
+        auditTrail: nextAudit,
+        updatedAt: serverTimestamp(),
+      };
+
+      tx.update(concernRef, updatePayload);
+      return { txId, balanceAfter };
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/concerns/${concern.id}`);
+  }
+}
+
+/**
+ * Parent edits/amends an already-decided Judge case (including outcomes from child complaints).
+ * Any net Coin change creates a NEW linked immutable ledger transaction and appends to auditTrail.
+ */
+export async function amendJudgeCase(
+  familyId: string,
+  ownerId: string,
+  concern: FairnessConcern,
+  child: ChildProfile,
+  input: JudgeDecisionInput
+): Promise<{ txId: string | null; deltaCoins: number }> {
+  const cleanReason = clampStr(input.decisionReason, 300);
+  if (!cleanReason) {
+    throw new LedgerValidationError('Please record a reason for amending this decision.');
+  }
+  const actor = cleanAuthBy(input.decidedBy);
+  const actionKey = input.actionKey?.trim() || createActionKey('amd');
+  const parentCase = isParentInitiatedCase(concern);
+
+  const nextFineCoins =
+    parentCase && input.outcomeType === 'coin_deduction'
+      ? clampInt(input.finalFineCoins ?? 0, 0, 100000)
+      : 0;
+  const nextOrigFineCoins =
+    parentCase && input.outcomeType === 'coin_deduction'
+      ? clampInt(input.originalFineCoins ?? nextFineCoins, 0, 100000)
+      : 0;
+  const nextRestMinutes =
+    parentCase && input.outcomeType === 'privilege_restriction'
+      ? clampInt(input.finalRestrictionMinutes ?? 0, 0, 43200)
+      : 0;
+  const nextOrigRestMinutes =
+    parentCase && input.outcomeType === 'privilege_restriction'
+      ? clampInt(input.originalRestrictionMinutes ?? nextRestMinutes, 0, 43200)
+      : 0;
+  const nextCompCoins =
+    !parentCase && input.outcomeType === 'coin_compensation'
+      ? clampInt(input.compensationCoins ?? 0, 0, 100000)
+      : 0;
+
+  if (parentCase && input.outcomeType === 'coin_deduction' && nextFineCoins <= 0) {
+    throw new LedgerValidationError('Enter a whole-number Coin deduction of at least 1 Coin.');
+  }
+  if (!parentCase && input.outcomeType === 'coin_compensation' && nextCompCoins <= 0) {
+    throw new LedgerValidationError('Enter a whole-number Coin compensation of at least 1 Coin.');
+  }
+
+  const concernRef = doc(db, 'families', familyId, 'concerns', concern.id);
+  const childRef = doc(db, 'families', familyId, 'children', child.id);
+  const amendTxId = judgeAmendTxId(concern.id, actionKey);
+  const txRef = doc(db, 'families', familyId, 'transactions', amendTxId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const [concernSnap, childSnap, txSnap] = await Promise.all([
+        tx.get(concernRef),
+        tx.get(childRef),
+        tx.get(txRef),
+      ]);
+      if (!concernSnap.exists() || !childSnap.exists()) {
+        throw new LedgerValidationError('Judge case or child profile could not be found.');
+      }
+      if (txSnap.exists()) {
+        return { txId: amendTxId, deltaCoins: 0 };
+      }
+
+      const liveConcern = concernSnap.data() as Omit<FairnessConcern, 'id'>;
+      const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
+      const coinPlan = computeJudgeAmendmentCoinDelta({
+        initiatedBy: parentCase ? 'parent' : 'child',
+        previousFineCoins: liveConcern.finalFineCoins || 0,
+        nextFineCoins,
+        previousCompensationCoins: liveConcern.compensationCoins || 0,
+        nextCompensationCoins: nextCompCoins,
+      });
+
+      const suggestion = suggestJudgeConsequenceReduction({
+        goodnessScore: liveChild.goodnessScore,
+        proposedFineCoins: nextOrigFineCoins,
+        proposedRestrictionMinutes: nextOrigRestMinutes,
+      });
+
+      const nowIso = new Date().toISOString();
+      const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
+      let createdTxId: string | null = null;
+
+      if (coinPlan.deltaCoins !== 0 && coinPlan.txType) {
+        let transition;
+        try {
+          transition = computeBalanceTransition(liveChild.coinBalance, coinPlan.deltaCoins);
+        } catch {
+          throw new LedgerValidationError(
+            `Cannot apply amended Coin adjustment (${coinPlan.deltaCoins}) — balance cannot go below 0.`
+          );
+        }
+        const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
+        createdTxId = amendTxId;
+        linkedTxIds.push(amendTxId);
+
+        tx.update(childRef, {
+          coinBalance: transition.balanceAfter,
+          lastLedgerSeq: nextSeq,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(
+          txRef,
+          buildStage2TxPayload({
+            ownerId,
+            childId: child.id,
+            character: 'judge',
+            type: coinPlan.txType,
+            amountCoins: transition.amountCoins,
+            balanceBefore: transition.balanceBefore,
+            balanceAfter: transition.balanceAfter,
+            title: clampStr(`Judge Amended: ${liveConcern.title}`, 80),
+            note: clampStr(
+              `Amended by ${actor}: ${cleanReason}`,
+              200
+            ),
+            authorizedBy: actor,
+            ledgerSeq: nextSeq,
+            relatedEventId: concern.id,
+          })
+        );
+      }
+
+      const deltaText =
+        coinPlan.deltaCoins !== 0
+          ? ` (Ledger adjustment ${coinPlan.deltaCoins > 0 ? '+' : ''}${coinPlan.deltaCoins} Coins)`
+          : '';
+      const nextAudit = appendJudgeAudit(liveConcern.auditTrail, {
+        atIso: nowIso,
+        actor,
+        action: 'amended',
+        outcomeType: input.outcomeType,
+        summary: clampStr(
+          `Amended to ${getJudgeOutcomeLabel(input.outcomeType)}${deltaText} — ${cleanReason}`,
+          240
+        ),
+        txId: createdTxId || undefined,
+      });
+
+      tx.update(concernRef, {
+        status: 'resolved',
+        outcomeType: input.outcomeType,
+        decisionReason: cleanReason,
+        resolutionNote: cleanReason,
+        decidedBy: actor,
+        decidedAtIso: nowIso,
+        originalFineCoins: nextOrigFineCoins,
+        suggestedFineCoins: suggestion.suggestedFineCoins,
+        finalFineCoins: nextFineCoins,
+        originalRestrictionMinutes: nextOrigRestMinutes,
+        suggestedRestrictionMinutes: suggestion.suggestedRestrictionMinutes,
+        finalRestrictionMinutes: nextRestMinutes,
+        privilegeDescription: clampStr(input.privilegeDescription || '', 160),
+        goodnessScoreAtDecision: suggestion.goodnessScore,
+        goodnessReductionPercent: suggestion.reductionPercent,
+        compensationCoins: nextCompCoins,
+        linkedTxIds: linkedTxIds.slice(-20),
+        auditTrail: nextAudit,
+        updatedAt: serverTimestamp(),
+      });
+
+      return { txId: createdTxId, deltaCoins: coinPlan.deltaCoins };
+    });
+  } catch (err) {
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/concerns/${concern.id}`);
   }
 }
 
@@ -3317,12 +4453,24 @@ export async function updateConcernStatus(
   familyId: string,
   concern: FairnessConcern,
   status: ConcernStatus,
-  resolutionNote: string
+  resolutionNote: string,
+  actorName = 'Parent'
 ): Promise<void> {
+  const nowIso = new Date().toISOString();
+  const nextAudit = appendJudgeAudit(concern.auditTrail, {
+    atIso: nowIso,
+    actor: cleanAuthBy(actorName),
+    action: status === 'resolved' ? 'decided' : 'status_changed',
+    summary: clampStr(
+      resolutionNote ? `Marked ${status}: ${resolutionNote}` : `Marked ${status}.`,
+      240
+    ),
+  });
   try {
     await updateDoc(doc(db, 'families', familyId, 'concerns', concern.id), {
       status,
       resolutionNote: clampStr(resolutionNote, 300),
+      auditTrail: nextAudit,
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
@@ -3330,7 +4478,7 @@ export async function updateConcernStatus(
   }
 }
 
-// --- Gummy Goodness Events ---
+// --- Gummy Goodness Events (Stage 8: 50–100 scale, never automatic Coins, always recorded reason & parent) ---
 export async function recordGoodnessEvent(
   familyId: string,
   ownerId: string,
@@ -3339,30 +4487,70 @@ export async function recordGoodnessEvent(
     category: GoodnessCategory;
     delta: number;
     title: string;
-    note: string;
+    note?: string;
+    recordedBy?: string;
+    recordedDate?: string;
+    relatedEventId?: string;
   }
-): Promise<number> {
-  const cleanDelta = clampInt(input.delta, -20, 20);
-  const newScore = clampInt(child.goodnessScore + cleanDelta, 0, 100);
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'families', familyId, 'children', child.id), {
-    goodnessScore: newScore,
-    updatedAt: serverTimestamp(),
-  });
-  batch.set(doc(db, 'families', familyId, 'goodnessEvents', makeId('ge')), {
-    ownerId,
-    childId: child.id,
-    category: input.category,
-    delta: cleanDelta,
-    scoreAfter: newScore,
-    title: clampStr(input.title, 100),
-    note: clampStr(input.note, 200),
-    createdAt: serverTimestamp(),
-  });
+): Promise<{ scoreBefore: number; scoreAfter: number; appliedDelta: number }> {
+  const cleanTitle = clampStr(input.title, 100);
+  if (!cleanTitle) {
+    throw new LedgerValidationError('Please record a clear reason for every Goodness change.');
+  }
+  const rawDelta = Math.round(Number(input.delta));
+  if (!Number.isFinite(rawDelta) || rawDelta === 0) {
+    throw new LedgerValidationError('Goodness change must be a non-zero whole number.');
+  }
+  const boundedDelta = Math.max(-25, Math.min(25, rawDelta));
+  const childRef = doc(db, 'families', familyId, 'children', child.id);
+  const eventId = makeId('ge');
+  const eventRef = doc(db, 'families', familyId, 'goodnessEvents', eventId);
+  const recordedBy = cleanAuthBy(input.recordedBy || 'Parent');
+  const recordedDate =
+    input.recordedDate && /^\d{4}-\d{2}-\d{2}$/.test(input.recordedDate)
+      ? input.recordedDate
+      : todayIso();
+
   try {
-    await batch.commit();
-    return newScore;
+    return await runTransaction(db, async (tx) => {
+      const childSnap = await tx.get(childRef);
+      if (!childSnap.exists()) {
+        throw new LedgerValidationError('Child profile could not be found.');
+      }
+      const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
+      const calc = applyGoodnessDelta(liveChild.goodnessScore, boundedDelta);
+
+      tx.update(childRef, {
+        goodnessScore: calc.scoreAfter,
+        updatedAt: serverTimestamp(),
+      });
+
+      const eventPayload: Record<string, unknown> = {
+        ownerId,
+        childId: child.id,
+        category: input.category,
+        delta: calc.appliedDelta !== 0 ? calc.appliedDelta : boundedDelta,
+        scoreBefore: calc.scoreBefore,
+        scoreAfter: calc.scoreAfter,
+        title: cleanTitle,
+        note: clampStr(input.note || '', 200),
+        recordedBy,
+        recordedDate,
+        createdAt: serverTimestamp(),
+      };
+      if (input.relatedEventId) {
+        eventPayload.relatedEventId = clampStr(input.relatedEventId, 128);
+      }
+
+      tx.set(eventRef, eventPayload);
+      return {
+        scoreBefore: calc.scoreBefore,
+        scoreAfter: calc.scoreAfter,
+        appliedDelta: calc.appliedDelta,
+      };
+    });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/goodnessEvents`);
+    if (err instanceof LedgerValidationError) throw err;
+    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/goodnessEvents/${eventId}`);
   }
 }

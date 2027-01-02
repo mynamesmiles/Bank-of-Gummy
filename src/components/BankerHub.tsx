@@ -3,6 +3,12 @@ import { ASSETS } from '../lib/assets';
 import { claimStarSaving, createStarSaving, submitJobOccurrence } from '../lib/bankService';
 import { daysUntil, formatShortDate } from '../lib/dates';
 import {
+  clampGoodnessScore,
+  getJobGoodnessBonusPercent,
+  getJobGoodnessMultiplier,
+  getStarGoodnessBonusPercent,
+} from '../lib/goodness';
+import {
   calculateJobPayout,
   canChildSubmitJob,
   describeRecurrence,
@@ -82,9 +88,14 @@ export const BankerHub: React.FC<BankerHubProps> = ({
   const safeTermIdx = Math.min(Math.max(0, starTermIdx), Math.max(0, availableTerms.length - 1));
   const selectedTerm = availableTerms[safeTermIdx];
   const previewAmount = Math.max(0, Number(starAmount) || 0);
+  const childGoodnessScore = clampGoodnessScore(child.goodnessScore);
+  const jobGoodnessMult = getJobGoodnessMultiplier(childGoodnessScore);
+  const jobGoodnessPct = getJobGoodnessBonusPercent(childGoodnessScore);
+  const starGoodnessPct = getStarGoodnessBonusPercent(childGoodnessScore);
   const starPreview = calculateStarContractPayout({
     principalCoins: previewAmount || 10,
     multiplier: selectedTerm.multiplier,
+    goodnessScoreAtMaturity: childGoodnessScore,
   });
 
   const childJobs = useMemo(
@@ -313,7 +324,15 @@ export const BankerHub: React.FC<BankerHubProps> = ({
                     baseRewardCoins: job.rewardCoins,
                     sweetBoostType: job.sweetBoostType,
                     sweetBoostValue: job.sweetBoostValue,
+                    goodnessMultiplier: jobGoodnessMult,
                   });
+                  const baseWithBoost = calculateJobPayout({
+                    baseRewardCoins: job.rewardCoins,
+                    sweetBoostType: job.sweetBoostType,
+                    sweetBoostValue: job.sweetBoostValue,
+                    goodnessMultiplier: 1,
+                  }).calculatedRewardCoins;
+                  const goodnessExtra = Math.max(0, payout.calculatedRewardCoins - baseWithBoost);
                   const boostLabel = describeSweetBoost(job.sweetBoostType, job.sweetBoostValue);
                   const recurrence = describeRecurrence(job);
                   const isRetry = job.status === 'rejected' || job.status === 'returned';
@@ -331,12 +350,14 @@ export const BankerHub: React.FC<BankerHubProps> = ({
                           <p className="text-sm text-[#5B615C]">{job.description}</p>
                         )}
                         <p className="text-xs text-[#5B615C] tabular-nums">
-                          {payout.boostCoins > 0 ? (
+                          {payout.boostCoins > 0 || goodnessExtra > 0 ? (
                             <>
-                              Normal {payout.baseRewardCoins} {currencyName}
+                              Base {payout.baseRewardCoins} {currencyName}
+                              {payout.boostCoins > 0 ? ` · ${boostLabel}` : ''}
+                              {goodnessExtra > 0 ? ` · Goodness +${jobGoodnessPct}%` : ''}
                               <span aria-hidden="true"> · </span>
-                              <span className="font-semibold text-[#9F6313]">
-                                {boostLabel}: {payout.calculatedRewardCoins} {currencyName} total
+                              <span className="font-semibold text-[#1B6F50]">
+                                {payout.calculatedRewardCoins} {currencyName} total
                               </span>
                             </>
                           ) : (
@@ -386,6 +407,7 @@ export const BankerHub: React.FC<BankerHubProps> = ({
                     baseRewardCoins: job.rewardCoins,
                     sweetBoostType: job.sweetBoostType,
                     sweetBoostValue: job.sweetBoostValue,
+                    goodnessMultiplier: jobGoodnessMult,
                   });
                   return (
                     <li key={job.id} className="py-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -516,13 +538,23 @@ export const BankerHub: React.FC<BankerHubProps> = ({
                 ))}
               </div>
             </div>
-            <div className="pt-3 border-t border-[#E5E1D8] flex items-baseline justify-between text-sm tabular-nums">
-              <span className="text-[#5B615C]">Expected maturity payout</span>
-              <span className="font-mono font-semibold text-[#1B6F50]">
-                {previewAmount > 0
-                  ? `${starPreview.totalPayoutCoins} ${currencyName} (+${starPreview.totalProfitCoins})`
-                  : '—'}
-              </span>
+            <div className="pt-3 border-t border-[#E5E1D8] space-y-1 text-sm tabular-nums">
+              <div className="flex items-baseline justify-between">
+                <span className="text-[#5B615C]">Estimated maturity payout</span>
+                <span className="font-mono font-semibold text-[#1B6F50]">
+                  {previewAmount > 0
+                    ? `${starPreview.totalPayoutCoins} ${currencyName} (+${starPreview.totalProfitCoins})`
+                    : '—'}
+                </span>
+              </div>
+              {previewAmount > 0 && (
+                <p className="text-[11px] text-[#7A807A]">
+                  Base profit: +{starPreview.baseProfitCoins}
+                  {starGoodnessPct > 0
+                    ? ` · Goodness profit bonus at score ${childGoodnessScore} (+${starGoodnessPct}% on profit only): +${starPreview.goodnessBonusOnProfitCoins}`
+                    : ' · Goodness bonus (0–10% on profit only) is evaluated at maturity.'}
+                </p>
+              )}
             </div>
             <button
               type="submit"
@@ -554,7 +586,14 @@ export const BankerHub: React.FC<BankerHubProps> = ({
                     principalCoins: s.principalCoins,
                     multiplier: s.multiplier,
                     baseRatePercent: s.baseRatePercent,
-                    legacyLockedGoodnessBonusPercent: s.goodnessBonusPercent,
+                    goodnessScoreAtMaturity:
+                      s.status === 'active'
+                        ? childGoodnessScore
+                        : s.goodnessScoreAtMaturity ?? null,
+                    legacyLockedGoodnessBonusPercent:
+                      s.status !== 'active' && s.goodnessScoreAtMaturity === undefined
+                        ? s.goodnessBonusPercent
+                        : undefined,
                   });
                   const allowEarly = s.earlyBreakEnabled !== false;
                   const progress = Math.min(
@@ -567,7 +606,11 @@ export const BankerHub: React.FC<BankerHubProps> = ({
                         <div>
                           <p className="text-sm font-semibold text-[#1F2320]">{s.label}</p>
                           <p className="text-xs text-[#5B615C] tabular-nums">
-                            {s.principalCoins} saved · {formatMultiplier(displayMultiplier)} · +{calc.totalProfitCoins} profit · Matures {formatShortDate(s.maturesDate)}
+                            {s.principalCoins} saved · {formatMultiplier(displayMultiplier)} · +{calc.baseProfitCoins} base profit
+                            {calc.goodnessBonusOnProfitCoins > 0
+                              ? ` + ${calc.goodnessBonusOnProfitCoins} Goodness bonus (${calc.goodnessBonusPercent}%)`
+                              : ''}
+                            {' · '}Matures {formatShortDate(s.maturesDate)}
                           </p>
                         </div>
                         <span className="font-mono text-sm font-semibold text-[#1B6F50] tabular-nums">

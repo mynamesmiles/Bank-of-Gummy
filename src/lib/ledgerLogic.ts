@@ -159,6 +159,15 @@ export const shopTxId = (reqId: string): string =>
 export const shopRefundTxId = (reqId: string): string =>
   `shopref_${sanitizeIdSegment(reqId, 112)}`;
 
+export const judgeFineTxId = (caseId: string, actionKey = 'initial'): string =>
+  `jfine_${sanitizeIdSegment(caseId, 52)}_${sanitizeIdSegment(actionKey, 58)}`;
+
+export const judgeCompTxId = (caseId: string, actionKey = 'initial'): string =>
+  `jcomp_${sanitizeIdSegment(caseId, 52)}_${sanitizeIdSegment(actionKey, 58)}`;
+
+export const judgeAmendTxId = (caseId: string, actionKey: string): string =>
+  `jamend_${sanitizeIdSegment(caseId, 50)}_${sanitizeIdSegment(actionKey, 58)}`;
+
 export interface CoinValidationResult {
   ok: boolean;
   value: number;

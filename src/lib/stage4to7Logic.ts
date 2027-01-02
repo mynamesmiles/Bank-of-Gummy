@@ -417,9 +417,10 @@ export function buildComingUpEvents(params: {
   bills: MiniBill[];
   savings: StarSaving[];
   adventures: Adventure[];
+  commitments?: import('../types').Commitment[];
   today: string;
 }): ComingUpEvent[] {
-  const { child, currencyName, bills, savings, adventures, today } = params;
+  const { child, currencyName, bills, savings, adventures, commitments = [], today } = params;
   const items: ComingUpEvent[] = [];
 
   // Allowances (within 7 days or overdue awaiting Parent Mode processing)
@@ -467,7 +468,7 @@ export function buildComingUpEvents(params: {
       }
     });
 
-  // Active Star Savings maturities
+  // Active Star Savings maturities (with estimated Goodness profit bonus at maturity)
   savings
     .filter((s) => s.childId === child.id && s.status === 'active' && s.maturesDate)
     .forEach((s) => {
@@ -476,6 +477,7 @@ export function buildComingUpEvents(params: {
         principalCoins: s.principalCoins,
         multiplier: s.multiplier,
         baseRatePercent: s.baseRatePercent,
+        goodnessScoreAtMaturity: child.goodnessScore,
         legacyLockedGoodnessBonusPercent: s.goodnessBonusPercent,
       });
       const overdue = diff <= 0;
@@ -493,9 +495,30 @@ export function buildComingUpEvents(params: {
       });
     });
 
-  // Upcoming free Gummy Adventures
+  // Upcoming Family Commitments (scheduled / active / postponed)
+  commitments
+    .filter(
+      (c) =>
+        c.childId === child.id &&
+        c.dueDate &&
+        (c.status === 'scheduled' || c.status === 'active' || c.status === 'postponed')
+    )
+    .forEach((c) => {
+      items.push({
+        id: `com-${c.id}`,
+        date: c.dueDate,
+        kind: c.adventureId ? 'Gummy Adventure' : 'Family Commitment',
+        title: c.title,
+        detail: c.status === 'postponed' ? 'Postponed · check updated date' : 'Family promise',
+        tone: 'judge',
+        targetTab: 'judge',
+      });
+    });
+
+  // Upcoming free Gummy Adventures not already represented by a linked commitment
+  const linkedAdvIds = new Set(commitments.map((c) => c.adventureId).filter(Boolean));
   adventures
-    .filter((a) => a.status === 'upcoming' && a.scheduledDate)
+    .filter((a) => a.status === 'upcoming' && a.scheduledDate && !linkedAdvIds.has(a.id) && a.inPool === undefined)
     .forEach((a) => {
       items.push({
         id: `adv-${a.id}`,

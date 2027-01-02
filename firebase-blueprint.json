@@ -15,6 +15,7 @@
         "inactivityTimeoutMinutes": { "type": "integer" },
         "parents": { "type": "array", "description": "Optional list (max 10) of parent profiles with per-parent hashed PIN docs." },
         "starSavingOptions": { "type": "array", "description": "Optional list (max 12) of parent-configured Star Savings fixed-term options." },
+        "weeklyAdventureOffer": { "type": ["object", "null"], "description": "Optional current week's two-suggestion Gummy Adventure offer and selection state." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -165,7 +166,9 @@
         "label": { "type": "string", "minLength": 1, "maxLength": 80 },
         "principalCoins": { "type": "integer" },
         "baseRatePercent": { "type": "integer" },
-        "goodnessBonusPercent": { "type": "integer" },
+        "goodnessBonusPercent": { "type": "number" },
+        "goodnessScoreAtMaturity": { "type": "integer" },
+        "goodnessBonusOnProfitCoins": { "type": "integer" },
         "termDays": { "type": "integer" },
         "startDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "maturesDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
@@ -216,7 +219,7 @@
         "title": { "type": "string", "minLength": 1, "maxLength": 80 },
         "category": { "type": "string", "enum": ["Little Treats", "Fun Stuff", "Big Adventures", "Dream Rewards", "Toy", "Treat", "Experience", "Family Time"] },
         "quotedPriceCoins": { "type": "integer" },
-        "discountPercent": { "type": "integer" },
+        "discountPercent": { "type": "number" },
         "wishNote": { "type": "string", "maxLength": 220 },
         "status": { "type": "string", "enum": ["pending", "approved", "declined", "cancelled"] },
         "decisionNote": { "type": "string", "maxLength": 200 },
@@ -238,7 +241,7 @@
     },
     "Adventure": {
       "title": "Adventure",
-      "description": "Weekly suggestion for a free family activity.",
+      "description": "Parent-managed pool item for weekly free family activity suggestions.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -247,6 +250,10 @@
         "scheduledDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "favoriteChildIds": { "type": "array", "description": "Bounded list (max 12) of child IDs who favorited this activity." },
         "status": { "type": "string", "enum": ["upcoming", "done"] },
+        "inPool": { "type": "boolean" },
+        "lastOfferedAtIso": { "type": "string", "maxLength": 40 },
+        "lastChosenAtIso": { "type": "string", "maxLength": 40 },
+        "timesChosen": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -254,16 +261,28 @@
     },
     "Commitment": {
       "title": "Commitment",
-      "description": "Simple promise between parents and children.",
+      "description": "Family promise between parents and children with confirmation, explanation, and dispute tracking.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 100 },
         "promisedBy": { "type": "string", "enum": ["parent", "child"] },
+        "promisedByName": { "type": "string", "maxLength": 80 },
         "dueDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
-        "status": { "type": "string", "enum": ["active", "kept", "needs_talk"] },
+        "status": { "type": "string", "enum": ["awaiting_response", "scheduled", "completed", "postponed", "cancelled", "active", "kept", "needs_talk"] },
         "note": { "type": "string", "maxLength": 220 },
+        "adventureId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "explanation": { "type": "string", "maxLength": 240 },
+        "parentConfirmed": { "type": "boolean" },
+        "parentConfirmedAtIso": { "type": "string", "maxLength": 40 },
+        "childConfirmed": { "type": "boolean" },
+        "childConfirmedAtIso": { "type": "string", "maxLength": 40 },
+        "disputed": { "type": "boolean" },
+        "disputeReason": { "type": "string", "maxLength": 240 },
+        "disputedAtIso": { "type": "string", "maxLength": 40 },
+        "linkedConcernId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "history": { "type": "array", "description": "Bounded list (max 20) of commitment status change entries." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -271,16 +290,51 @@
     },
     "FairnessConcern": {
       "title": "FairnessConcern",
-      "description": "Concern raised by a child about fairness, broken promises, or parental accountability.",
+      "description": "Gummy Judge case raised either by a parent or by a child, with response, decision, consequence amendment, and audit trail.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["Unfairness", "Broken Promise", "Accountability", "Consequence"] },
+        "initiatedBy": { "type": "string", "enum": ["parent", "child"] },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "Broken Family Promise", "Missed Activity", "Unfairness", "Parent Lost Temper",
+            "Parent Issue", "Broken Promise", "Accountability", "Consequence"
+          ]
+        },
         "title": { "type": "string", "minLength": 1, "maxLength": 100 },
         "details": { "type": "string", "maxLength": 400 },
-        "status": { "type": "string", "enum": ["open", "heard", "resolved"] },
+        "issueDate": { "type": "string", "maxLength": 10, "pattern": "^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "raisedBy": { "type": "string", "maxLength": 80 },
+        "relatedCommitmentId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["open", "child_responded", "heard", "resolved"] },
+        "childResponse": { "type": "string", "maxLength": 400 },
+        "childRespondedAtIso": { "type": "string", "maxLength": 40 },
         "resolutionNote": { "type": "string", "maxLength": 300 },
+        "outcomeType": {
+          "type": "string",
+          "enum": [
+            "warning", "coin_deduction", "privilege_restriction", "no_consequence",
+            "apology", "explanation", "makeup_activity", "reschedule",
+            "coin_compensation", "privilege_treat", "family_time", "declined_with_explanation"
+          ]
+        },
+        "originalFineCoins": { "type": "integer" },
+        "suggestedFineCoins": { "type": "integer" },
+        "finalFineCoins": { "type": "integer" },
+        "originalRestrictionMinutes": { "type": "integer" },
+        "suggestedRestrictionMinutes": { "type": "integer" },
+        "finalRestrictionMinutes": { "type": "integer" },
+        "privilegeDescription": { "type": "string", "maxLength": 160 },
+        "goodnessScoreAtDecision": { "type": "integer" },
+        "goodnessReductionPercent": { "type": "integer" },
+        "compensationCoins": { "type": "integer" },
+        "decisionReason": { "type": "string", "maxLength": 300 },
+        "decidedBy": { "type": "string", "maxLength": 80 },
+        "decidedAtIso": { "type": "string", "maxLength": 40 },
+        "linkedTxIds": { "type": "array", "description": "Bounded list (max 20) of linked immutable ledger transaction IDs." },
+        "auditTrail": { "type": "array", "description": "Bounded append-only list (max 20) of Judge case audit entries." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -288,16 +342,23 @@
     },
     "GoodnessEvent": {
       "title": "GoodnessEvent",
-      "description": "Immutable record of kindness, honesty, helpfulness, responsibility, or restorative consequence affecting Goodness score.",
+      "description": "Immutable record of Goodness award or deduction (50-100 scale, never automatic Coins).",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "category": { "type": "string", "enum": ["Kindness", "Honesty", "Helpfulness", "Responsibility", "Consequence"] },
+        "category": {
+          "type": "string",
+          "enum": ["Kindness", "Honesty", "Helpfulness", "Responsibility", "Trust", "Contribution", "Keeping Promises", "Consequence"]
+        },
         "delta": { "type": "integer" },
+        "scoreBefore": { "type": "integer" },
         "scoreAfter": { "type": "integer" },
         "title": { "type": "string", "minLength": 1, "maxLength": 100 },
         "note": { "type": "string", "maxLength": 200 },
+        "recordedBy": { "type": "string", "maxLength": 80 },
+        "recordedDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "relatedEventId": { "type": "string", "maxLength": 128, "pattern": "^$|^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "childId", "category", "delta", "scoreAfter", "title", "note", "createdAt"]

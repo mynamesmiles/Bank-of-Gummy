@@ -25,14 +25,21 @@
    - **Deterministic reversal ID**: `type == 'reversal'` requires `txId == 'rev_' + reversesTxId`, requires the original transaction to exist, and forbids reversing another reversal. Combined with `allow update, delete: if false;`, double reversals are prevented at the database-rules level.
    - **Deterministic opening-balance ID**: `type == 'opening_balance'` requires `txId == 'opening_' + childId`, `amountCoins > 0`, and `balanceBefore == 0`, preventing duplicate opening-balance entries on child initialization.
    - **Honest limitation**: Because there are no Cloud Functions / Admin SDK and one parent Google account handles both Parent and Child Mode on shared devices, manual-adjustment UI separation is app-level rather than database-level RBAC.
-9. `goodnessScore` is always an integer `0..100`.
-10. Terminal states are locked:
+9. **Stage 8 Goodness invariants**:
+   - Goodness scores start at 50 and are strictly clamped to `50..100` on every new `goodnessEvents` record (`scoreAfter in 50..100`, `delta in -25..25 && delta != 0`, non-empty reason `title`).
+   - `goodnessEvents` are append-only immutable (`allow update, delete: if false;`) and never create Coin transactions.
+   - `savings.goodnessBonusPercent` (`0..30`, numeric) and `shopRequests.discountPercent` (`0..50`, numeric) allow `0.2%` Goodness step increments.
+10. **Stage 8 Gummy Judge & Family Commitment invariants**:
+   - `concerns` are never deletable (`allow delete: if false;`).
+   - Parents may decide open cases and edit/amend resolved cases (including child complaints); `auditTrail` is bounded (`<= 20`) and cannot shrink on update (`incoming.auditTrail.size() >= existing.auditTrail.size()` unless already at cap 20).
+   - Judge fines, compensations, and amendment Coin adjustments use deterministic transaction IDs (`jfine_`, `jcomp_`, `jamend_`) inside atomic `runTransaction` ledger calls, blocking negative Coin balances.
+   - `commitments` support statuses `awaiting_response`, `scheduled`, `completed`, `postponed`, `cancelled` (plus legacy `active`, `kept`, `needs_talk`), dual parent/child confirmation, and child disputes even after a parent marks a commitment completed (via deterministic `con_disp_<commitmentId>` concern IDs).
+   - `families.weeklyAdventureOffer` validates shape and bounded 2-item `optionIds`; confirming a day creates a deterministic `com_adv_<weekKey>_<childId>_<adventureId>` commitment to prevent duplicates.
+11. Terminal states remain locked for financial records:
    - `jobs` with `status == 'approved'` cannot be updated.
    - `savings` with `status in ['matured', 'withdrawn_early']` cannot be updated.
-   - `shopRequests` with `status in ['approved', 'declined']` cannot be updated.
-   - `concerns` with `status == 'resolved'` cannot be updated.
-   - `commitments` with `status == 'kept'` cannot be updated.
-11. Every document ID path variable matches `^[a-zA-Z0-9_\-]+$` and has length `<= 128`.
+   - `shopRequests` with `status in ['approved', 'declined', 'cancelled']` cannot be updated.
+12. Every document ID path variable matches `^[a-zA-Z0-9_\-]+$` and has length `<= 128`.
 
 ## 3. The "Dirty Dozen" Payloads (All Must Fail with PERMISSION_DENIED)
 1. **Unauthenticated read/write**: `auth = null` attempting `get /families/fam1`.
@@ -44,12 +51,14 @@
 7. **ID poisoning**: `u1` creating `/families/bad$id!space` or a 1,500-char doc ID.
 8. **Timestamp forgery**: `u1` creating `/families/fam1/jobs/j1` with client `createdAt` not equal to `request.time`.
 9. **Weak PIN iterations / credential deletion**: `u1` writing `iterations: 1000` or deleting `/families/fam1/pinCredentials/parent`.
-10. **Negative balance / invalid Goodness score**: `u1` updating `child.coinBalance` to `-50` or `goodnessScore` to `150`.
-11. **Terminal state unlock & ledger tampering**: `u1` mutating an `approved` job, calling `update`/`delete` on `/families/fam1/transactions/tx1`, writing `balanceBefore: 10, amountCoins: 5, balanceAfter: 99`, creating a zero-coin transaction, or creating a duplicate reversal with a random doc ID.
+10. **Negative balance / invalid Goodness score**: `u1` updating `child.coinBalance` to `-50`, creating a `goodnessEvents` doc with `scoreAfter: 40` or `delta: 0`.
+11. **Terminal state unlock, ledger tampering, or Judge audit deletion**: `u1` mutating an `approved` job, calling `update`/`delete` on `/families/fam1/transactions/tx1` or `/families/fam1/concerns/con1`, shrinking `concerns.auditTrail`, writing `balanceBefore: 10, amountCoins: 5, balanceAfter: 99`, creating a zero-coin transaction, or creating a duplicate reversal with a random doc ID.
 12. **Blanket list query**: `u2` issuing a collection list query without matching `ownerId == request.auth.uid`.
 
 ## 4. Relationships
 - Master Source of Truth: `/families/{familyId}` (`ownerId == request.auth.uid`).
 - All subcollections (`children`, `pinCredentials`, `transactions`, `jobs`, `bills`, `savings`, `shopItems`, `shopRequests`, `adventures`, `commitments`, `concerns`, `goodnessEvents`) derive access exclusively from the parent family's `ownerId`.
 - Creating child-linked records (including child `pinCredentials`) checks `exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId))` to prevent orphaned records.
+- **Shared-UID Reminder**: Because Starter Tier uses one Google account per household, separation between parent controls (Goodness edits, Judge final decisions/amendments, weekly adventure confirmation) and child actions (Judge responses, raising concerns, choosing from 2 weekly adventures, confirming/disputing commitments) is enforced at the app UI/PIN level, not via separate Firestore UIDs.
+
 

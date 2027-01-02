@@ -2,11 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { Heart, Target } from 'lucide-react';
 import { ASSETS } from '../lib/assets';
 import {
+  chooseWeeklyAdventure,
   createShopRequest,
   toggleAdventureFavorite,
   updateChildGoal,
 } from '../lib/bankService';
 import { formatShortDate } from '../lib/dates';
+import { applyShopDiscount, getShopGoodnessDiscountPercent } from '../lib/goodness';
 import {
   isChildEligibleForShopItem,
   isSafeImageUrl,
@@ -20,6 +22,7 @@ import {
   ModernShopCategory,
   ShopItem,
   ShopRequest,
+  WeeklyAdventureOffer,
 } from '../types';
 import { SafeImage } from './SafeImage';
 
@@ -31,6 +34,7 @@ interface ShopkeeperHubProps {
   shopItems: ShopItem[];
   shopRequests: ShopRequest[];
   adventures: Adventure[];
+  weeklyAdventureOffer?: WeeklyAdventureOffer | null;
   readOnlyPreview?: boolean;
   onNotice: (msg: string) => void;
 }
@@ -45,6 +49,7 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
   shopItems,
   shopRequests,
   adventures,
+  weeklyAdventureOffer = null,
   readOnlyPreview = false,
   onNotice,
 }) => {
@@ -98,9 +103,40 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
     }
   };
 
+  const shopDiscountPct = getShopGoodnessDiscountPercent(child.goodnessScore);
+  const offerForChild =
+    weeklyAdventureOffer && (!weeklyAdventureOffer.childId || weeklyAdventureOffer.childId === child.id)
+      ? weeklyAdventureOffer
+      : null;
+  const offeredAdventures = useMemo(() => {
+    if (!offerForChild) return [];
+    const byId = new Map(adventures.map((a) => [a.id, a]));
+    return offerForChild.optionIds
+      .map((id) => byId.get(id))
+      .filter((a): a is Adventure => Boolean(a));
+  }, [offerForChild, adventures]);
+
+  const handleChooseWeeklyAdventure = async (adv: Adventure) => {
+    if (readOnlyPreview) return;
+    setBusyId(`pick-${adv.id}`);
+    setError(null);
+    try {
+      await chooseWeeklyAdventure(familyId, child.id, adv.id);
+      onNotice(
+        `You picked "${adv.title}" for this week! A parent will confirm a suitable day to make it a Family Commitment.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save your choice.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleSetGoal = async (item: ShopItem) => {
     if (readOnlyPreview) return;
-    const price = item.isFree ? 0 : item.basePriceCoins;
+    const price = item.isFree
+      ? 0
+      : applyShopDiscount(item.basePriceCoins, child.goodnessScore).finalPrice;
     setBusyId(`goal-${item.id}`);
     try {
       await updateChildGoal(familyId, child.id, item.title, price, item.id);
@@ -223,7 +259,10 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
       {section === 'shop' && (
         <section className="space-y-4">
           <p className="text-xs text-[#7A807A]">
-            When you request a paid reward, the full Coin price is deducted straight away. If a parent declines or cancels the request, the full amount is refunded automatically.
+            When you request a paid reward, the Coin price is deducted straight away (refunded in full if declined or cancelled).
+            {shopDiscountPct > 0
+              ? ` Your Goodness currently gives a modest ${shopDiscountPct}% discount on paid catalogue rewards.`
+              : ''}
           </p>
           {activeItems.length === 0 ? (
             <div className="bg-white border border-[#E5E1D8] rounded-2xl p-8 text-center">
@@ -235,7 +274,10 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {activeItems.map((item) => {
                 const isFree = Boolean(item.isFree) || item.basePriceCoins === 0;
-                const price = isFree ? 0 : item.basePriceCoins;
+                const discount = isFree
+                  ? { basePrice: 0, finalPrice: 0, discountPercent: 0, savedCoins: 0 }
+                  : applyShopDiscount(item.basePriceCoins, child.goodnessScore);
+                const price = discount.finalPrice;
                 const canAfford = child.coinBalance >= price;
                 const inStock = isShopItemInStock(item);
                 const isGoal = child.goalShopItemId === item.id;
@@ -285,11 +327,21 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                             Free
                           </span>
                         ) : (
-                          <div className="flex items-baseline gap-2">
+                          <div className="flex flex-wrap items-baseline gap-2">
                             <span className="font-mono text-xl font-semibold text-[#1F2320]">
                               {price}
                             </span>
+                            {discount.savedCoins > 0 && (
+                              <span className="font-mono text-xs text-[#7A807A] line-through">
+                                {discount.basePrice}
+                              </span>
+                            )}
                             <span className="text-xs text-[#5B615C]">{currencyName}</span>
+                            {discount.savedCoins > 0 && (
+                              <span className="text-[11px] font-medium text-[#1B6F50]">
+                                ({discount.discountPercent}% Goodness)
+                              </span>
+                            )}
                           </div>
                         )}
                         {!isFree && !canAfford && (
@@ -495,64 +547,130 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
 
       {/* Gummy Adventures (Free Weekly Family Activities) */}
       {section === 'adventures' && (
-        <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6">
-          <div className="mb-5">
-            <h2 className="font-display text-xl font-semibold text-[#1F2320]">
-              Gummy Adventures
-            </h2>
-            <p className="text-sm text-[#5B615C] mt-0.5">
-              Weekly suggestions for free family time — no Coins needed. Tap the heart to vote for your favorites.
-            </p>
-          </div>
-          {adventures.length === 0 ? (
-            <p className="text-sm text-[#5B615C] py-6">
-              No Gummy Adventures planned yet. Parents can add free family ideas in the Parent Desk.
-            </p>
-          ) : (
-            <ul className="divide-y divide-[#E5E1D8]">
-              {adventures.map((adv) => {
-                const fav = adv.favoriteChildIds.includes(child.id);
-                return (
-                  <li key={adv.id} className="py-4 flex items-center justify-between gap-4">
-                    <div>
-                      <p className="text-sm font-semibold text-[#1F2320]">{adv.title}</p>
-                      {adv.description && (
-                        <p className="text-sm text-[#5B615C] mt-0.5">{adv.description}</p>
-                      )}
-                      <p className="text-xs text-[#7A807A] mt-1 tabular-nums">
-                        Free family activity
-                        <span aria-hidden="true"> · </span>
-                        {formatShortDate(adv.scheduledDate)}
-                        <span aria-hidden="true"> · </span>
-                        {adv.status === 'done' ? 'Enjoyed together' : 'Upcoming'}
-                        {adv.favoriteChildIds.length > 0
-                          ? ` · ${adv.favoriteChildIds.length} heart${adv.favoriteChildIds.length === 1 ? '' : 's'}`
-                          : ''}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={readOnlyPreview}
-                      onClick={() => toggleAdventureFavorite(familyId, adv, child.id)}
-                      className={`px-3.5 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
-                        fav
-                          ? 'border-[#B8424D] bg-[#FCECEE] text-[#B8424D]'
-                          : 'border-[#E5E1D8] text-[#5B615C] hover:border-[#D4CEC2]'
-                      }`}
+        <div className="space-y-6">
+          {offerForChild && (
+            <section className="bg-white border border-[#1B6F50]/30 rounded-2xl p-6 space-y-4">
+              <div>
+                <p className="text-xs font-medium text-[#1B6F50] mb-0.5">
+                  This week’s Gummy Adventure
+                </p>
+                <h2 className="font-display text-xl font-semibold text-[#1F2320]">
+                  {offerForChild.status === 'offered'
+                    ? 'Pick one free family adventure'
+                    : offerForChild.status === 'child_chosen'
+                    ? 'Waiting for a parent to confirm the day'
+                    : offerForChild.status === 'confirmed'
+                    ? 'Adventure confirmed as a Family Commitment'
+                    : 'This week’s adventure was skipped'}
+                </h2>
+                <p className="text-xs text-[#5B615C] mt-0.5">
+                  {offerForChild.status === 'offered'
+                    ? 'Choose one of these two free suggestions. The other idea goes right back into the family pool for another week.'
+                    : offerForChild.status === 'child_chosen'
+                    ? 'Your choice is saved. A parent will pick a suitable day and add it to Family Commitments.'
+                    : offerForChild.status === 'confirmed'
+                    ? `Planned for ${offerForChild.confirmedDate ? formatShortDate(offerForChild.confirmedDate) : 'this week'}. Check Family Commitments under the Gummy Judge tab.`
+                    : offerForChild.skipReason || 'Sometimes weather, illness, or busy weeks mean we skip a week — never a punishment.'}
+                </p>
+              </div>
+
+              {offerForChild.status === 'offered' && offeredAdventures.length > 0 && (
+                <div className="grid sm:grid-cols-2 gap-4">
+                  {offeredAdventures.map((adv) => (
+                    <div
+                      key={adv.id}
+                      className="border border-[#E5E1D8] rounded-xl p-4 flex flex-col justify-between gap-3 bg-[#F9F8F5]"
                     >
-                      <Heart
-                        className="w-3.5 h-3.5"
-                        fill={fav ? 'currentColor' : 'none'}
-                        aria-hidden="true"
-                      />
-                      {fav ? 'Excited' : 'Vote'}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                      <div>
+                        <p className="text-sm font-semibold text-[#1F2320]">{adv.title}</p>
+                        {adv.description && (
+                          <p className="text-xs text-[#5B615C] mt-1 leading-relaxed">
+                            {adv.description}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={readOnlyPreview || busyId === `pick-${adv.id}`}
+                        onClick={() => handleChooseWeeklyAdventure(adv)}
+                        className="w-full px-3.5 py-2 rounded-lg bg-[#1B6F50] text-white text-xs font-semibold hover:bg-[#13523B] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {busyId === `pick-${adv.id}` ? 'Saving...' : 'Choose this adventure'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {offerForChild.status === 'child_chosen' && offerForChild.chosenAdventureId && (
+                <div className="px-4 py-3 rounded-xl bg-[#E7F3EE]/60 border border-[#1B6F50]/20 text-sm text-[#13523B]">
+                  Chosen:{' '}
+                  <strong>
+                    {adventures.find((a) => a.id === offerForChild.chosenAdventureId)?.title ||
+                      'Your selected adventure'}
+                  </strong>
+                </div>
+              )}
+            </section>
           )}
-        </section>
+
+          <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6">
+            <div className="mb-5">
+              <h2 className="font-display text-xl font-semibold text-[#1F2320]">
+                Family Adventure Ideas
+              </h2>
+              <p className="text-sm text-[#5B615C] mt-0.5">
+                Free family activities — about spending time together and keeping promises, never earning Coins. Tap the heart to mark your favourites.
+              </p>
+            </div>
+            {adventures.length === 0 ? (
+              <p className="text-sm text-[#5B615C] py-6">
+                No Gummy Adventures in the pool yet. Parents can add free family ideas in the Parent Desk.
+              </p>
+            ) : (
+              <ul className="divide-y divide-[#E5E1D8]">
+                {adventures.map((adv) => {
+                  const fav = adv.favoriteChildIds.includes(child.id);
+                  return (
+                    <li key={adv.id} className="py-4 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-semibold text-[#1F2320]">{adv.title}</p>
+                        {adv.description && (
+                          <p className="text-sm text-[#5B615C] mt-0.5">{adv.description}</p>
+                        )}
+                        <p className="text-xs text-[#7A807A] mt-1 tabular-nums">
+                          Free family activity
+                          <span aria-hidden="true"> · </span>
+                          {adv.inPool === false ? 'Paused from weekly pool' : 'In weekly pool'}
+                          {adv.favoriteChildIds.length > 0
+                            ? ` · ${adv.favoriteChildIds.length} heart${adv.favoriteChildIds.length === 1 ? '' : 's'}`
+                            : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={readOnlyPreview}
+                        onClick={() => toggleAdventureFavorite(familyId, adv, child.id)}
+                        className={`px-3.5 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                          fav
+                            ? 'border-[#B8424D] bg-[#FCECEE] text-[#B8424D]'
+                            : 'border-[#E5E1D8] text-[#5B615C] hover:border-[#D4CEC2]'
+                        }`}
+                      >
+                        <Heart
+                          className="w-3.5 h-3.5"
+                          fill={fav ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        />
+                        {fav ? 'Excited' : 'Vote'}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+        </div>
       )}
     </div>
   );

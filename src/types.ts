@@ -42,14 +42,46 @@ export type LegacyShopCategory = 'Toy' | 'Treat' | 'Experience' | 'Family Time';
 export type ShopCategory = ModernShopCategory | LegacyShopCategory;
 export type ShopRequestStatus = 'pending' | 'approved' | 'declined' | 'cancelled';
 export type AdventureStatus = 'upcoming' | 'done';
-export type CommitmentStatus = 'active' | 'kept' | 'needs_talk';
-export type ConcernKind = 'Unfairness' | 'Broken Promise' | 'Accountability' | 'Consequence';
-export type ConcernStatus = 'open' | 'heard' | 'resolved';
+export type CommitmentStatus =
+  | 'awaiting_response'
+  | 'scheduled'
+  | 'completed'
+  | 'postponed'
+  | 'cancelled'
+  | 'active'
+  | 'kept'
+  | 'needs_talk';
+export type ConcernKind =
+  | 'Broken Family Promise'
+  | 'Missed Activity'
+  | 'Unfairness'
+  | 'Parent Lost Temper'
+  | 'Parent Issue'
+  | 'Broken Promise'
+  | 'Accountability'
+  | 'Consequence';
+export type ConcernStatus = 'open' | 'child_responded' | 'heard' | 'resolved';
+export type JudgeOutcomeType =
+  | 'warning'
+  | 'coin_deduction'
+  | 'privilege_restriction'
+  | 'no_consequence'
+  | 'apology'
+  | 'explanation'
+  | 'makeup_activity'
+  | 'reschedule'
+  | 'coin_compensation'
+  | 'privilege_treat'
+  | 'family_time'
+  | 'declined_with_explanation';
 export type GoodnessCategory =
   | 'Kindness'
   | 'Honesty'
   | 'Helpfulness'
   | 'Responsibility'
+  | 'Trust'
+  | 'Contribution'
+  | 'Keeping Promises'
   | 'Consequence';
 
 export type ChildStatus = 'active' | 'archived';
@@ -69,6 +101,20 @@ export interface StarSavingOption {
   /** Flat maturity multiplier, e.g. 1.10 means +10% profit (no compounding). */
   multiplier: number;
   allowEarlyBreak: boolean;
+}
+
+export interface WeeklyAdventureOffer {
+  weekKey: string;
+  childId: string;
+  optionIds: string[];
+  chosenAdventureId?: string;
+  chosenByChildId?: string;
+  status: 'offered' | 'child_chosen' | 'confirmed' | 'skipped';
+  confirmedDate?: string;
+  commitmentId?: string;
+  skipReason?: string;
+  offeredBy: string;
+  offeredAtIso: string;
 }
 
 export interface AllowanceSchedule {
@@ -104,6 +150,8 @@ export interface Family {
   parents?: FamilyParent[];
   /** Optional parent-configured Star Savings fixed-term options (Stage 6). */
   starSavingOptions?: StarSavingOption[];
+  /** Optional Stage 8 weekly 2-option Gummy Adventure offer state. */
+  weeklyAdventureOffer?: WeeklyAdventureOffer | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -249,6 +297,9 @@ export interface StarSaving {
   expectedProfitCoins?: number;
   actualPaidCoins?: number;
   processedAtIso?: string;
+  /** Stage 8 optional maturity Goodness bonus fields (evaluated at maturity, never purchase). */
+  goodnessScoreAtMaturity?: number;
+  goodnessBonusOnProfitCoins?: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -303,8 +354,21 @@ export interface Adventure {
   scheduledDate: string;
   favoriteChildIds: string[];
   status: AdventureStatus;
+  /** Stage 8 optional suggestion pool metadata to avoid unnecessary repetition. */
+  inPool?: boolean;
+  lastOfferedAtIso?: string;
+  lastChosenAtIso?: string;
+  timesChosen?: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface CommitmentHistoryEntry {
+  atIso: string;
+  actor: string;
+  action?: string;
+  status: CommitmentStatus;
+  note?: string;
 }
 
 export interface Commitment {
@@ -316,8 +380,31 @@ export interface Commitment {
   dueDate: string;
   status: CommitmentStatus;
   note: string;
+  /** Stage 8 optional commitment tracking, confirmation, explanation, and dispute fields. */
+  promisedByName?: string;
+  adventureId?: string;
+  explanation?: string;
+  parentConfirmed?: boolean;
+  parentConfirmedAtIso?: string;
+  childConfirmed?: boolean;
+  childConfirmedAtIso?: string;
+  disputed?: boolean;
+  disputeReason?: string;
+  disputedAtIso?: string;
+  linkedConcernId?: string;
+  history?: CommitmentHistoryEntry[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface JudgeAuditEntry {
+  atIso: string;
+  actor: string;
+  action: 'created' | 'child_response' | 'child_responded' | 'status_changed' | 'decided' | 'amended';
+  summary: string;
+  outcomeType?: JudgeOutcomeType;
+  coinDelta?: number;
+  txId?: string;
 }
 
 export interface FairnessConcern {
@@ -329,6 +416,29 @@ export interface FairnessConcern {
   details: string;
   status: ConcernStatus;
   resolutionNote: string;
+  /** Stage 8 Gummy Judge parent-led & child-concern fields (all optional for backwards compatibility). */
+  initiatedBy?: 'parent' | 'child';
+  issueDate?: string;
+  raisedBy?: string;
+  relatedCommitmentId?: string;
+  childResponse?: string;
+  childRespondedAtIso?: string;
+  outcomeType?: JudgeOutcomeType;
+  originalFineCoins?: number;
+  suggestedFineCoins?: number;
+  finalFineCoins?: number;
+  originalRestrictionMinutes?: number;
+  suggestedRestrictionMinutes?: number;
+  finalRestrictionMinutes?: number;
+  privilegeDescription?: string;
+  goodnessScoreAtDecision?: number;
+  goodnessReductionPercent?: number;
+  compensationCoins?: number;
+  decisionReason?: string;
+  decidedBy?: string;
+  decidedAtIso?: string;
+  linkedTxIds?: string[];
+  auditTrail?: JudgeAuditEntry[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -342,6 +452,11 @@ export interface GoodnessEvent {
   scoreAfter: number;
   title: string;
   note: string;
+  /** Stage 8 optional audit fields. */
+  scoreBefore?: number;
+  recordedBy?: string;
+  recordedDate?: string;
+  relatedEventId?: string;
   createdAt?: Timestamp | null;
 }
 

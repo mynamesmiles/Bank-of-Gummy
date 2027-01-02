@@ -5,17 +5,13 @@ import {
   addParentProfile,
   approveJobAndPay,
   archiveChild,
-  createAdventure,
   createBill,
-  createCommitment,
   createJobsForChildren,
   createShopItem,
   creditTransaction,
   decideShopRequest,
   delegateJob,
-  deleteAdventure,
   deleteBill,
-  deleteCommitment,
   deleteJob,
   deleteShopItem,
   duplicateJob,
@@ -23,11 +19,9 @@ import {
   processDueAllowances,
   processDueMiniBills,
   processDueStarMaturities,
-  recordGoodnessEvent,
   rejectJobOccurrence,
   restoreChild,
   saveChildAllowances,
-  setAdventureStatus,
   setBillStatus,
   setChildPin,
   setJobSeriesState,
@@ -36,7 +30,6 @@ import {
   toggleShopItemActive,
   updateBill,
   updateChildProfile,
-  updateCommitmentStatus,
   updateConcernStatus,
   updateFamilySettings,
   updateFamilyStarOptions,
@@ -53,7 +46,11 @@ import {
   loadParentDrafts,
   saveParentDraft,
 } from '../lib/devicePrefs';
-import { getGoodnessBenefits } from '../lib/goodness';
+import {
+  getGoodnessBenefits,
+  getJobGoodnessBonusPercent,
+  getJobGoodnessMultiplier,
+} from '../lib/goodness';
 import {
   calculateJobPayout,
   describeRecurrence,
@@ -88,7 +85,7 @@ import {
   DeviceRole,
   FairnessConcern,
   Family,
-  GoodnessCategory,
+  GoodnessEvent,
   GummyJob,
   JobRecurrenceType,
   MiniBill,
@@ -103,6 +100,8 @@ import {
 import { BackupExportCard } from './BackupExportCard';
 import { DeviceSetupCard } from './DeviceSetupCard';
 import { ManualAdjustmentCard } from './ManualAdjustmentCard';
+import { ParentAdventuresSection } from './ParentAdventuresSection';
+import { ParentGoodnessJudgeSection } from './ParentGoodnessJudgeSection';
 import { TransactionLedger } from './TransactionLedger';
 
 interface ParentConsoleProps {
@@ -124,6 +123,7 @@ interface ParentConsoleProps {
   adventures: Adventure[];
   commitments: Commitment[];
   concerns: FairnessConcern[];
+  goodnessEvents: GoodnessEvent[];
   devicePrefs: DevicePreferences;
   onSaveDevicePrefs: (prefs: {
     deviceRole: Exclude<DeviceRole, 'unset'>;
@@ -147,13 +147,6 @@ const ALLOWANCE_DAYS: AllowanceDay[] = [
   'Saturday',
 ];
 const AVATAR_COLORS: AvatarColor[] = ['emerald', 'coral', 'indigo', 'amber', 'teal', 'plum'];
-const GOODNESS_CATS: GoodnessCategory[] = [
-  'Kindness',
-  'Honesty',
-  'Helpfulness',
-  'Responsibility',
-  'Consequence',
-];
 
 export const ParentConsole: React.FC<ParentConsoleProps> = ({
   family,
@@ -174,6 +167,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   adventures,
   commitments,
   concerns,
+  goodnessEvents,
   devicePrefs,
   onSaveDevicePrefs,
   onPreviewChild,
@@ -293,19 +287,6 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   const [advTitle, setAdvTitle] = useState(initialDrafts.advTitle || '');
   const [advDesc, setAdvDesc] = useState(initialDrafts.advDesc || '');
   const [advDate, setAdvDate] = useState(addDaysIso(todayIso(), 3));
-
-  // Goodness form
-  const [goodChildId, setGoodChildId] = useState(activeChildren[0]?.id || '');
-  const [goodCat, setGoodCat] = useState<GoodnessCategory>('Kindness');
-  const [goodDelta, setGoodDelta] = useState('5');
-  const [goodTitle, setGoodTitle] = useState(initialDrafts.goodTitle || '');
-  const [goodNote, setGoodNote] = useState(initialDrafts.goodNote || '');
-
-  // Commitment form
-  const [comChildId, setComChildId] = useState(activeChildren[0]?.id || '');
-  const [comBy, setComBy] = useState<'parent' | 'child'>('parent');
-  const [comTitle, setComTitle] = useState(initialDrafts.comTitle || '');
-  const [comDue, setComDue] = useState(addDaysIso(todayIso(), 3));
 
   // Add Child form (never store PINs in drafts)
   const [newChildName, setNewChildName] = useState(initialDrafts.newChildName || '');
@@ -480,7 +461,12 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   );
   const pendingReqs = shopRequests.filter((r) => r.status === 'pending');
   const openConcerns = concerns.filter((c) => c.status !== 'resolved');
-  const decisionCount = submittedJobs.length + pendingReqs.length + openConcerns.length;
+  const weeklyAdventureWaiting = family.weeklyAdventureOffer?.status === 'child_chosen';
+  const decisionCount =
+    submittedJobs.length +
+    pendingReqs.length +
+    openConcerns.length +
+    (weeklyAdventureWaiting ? 1 : 0);
 
   const visibleJobs = jobs.filter((j) =>
     showArchivedJobs ? true : (j.seriesState || 'active') !== 'archived'
@@ -618,10 +604,12 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                   const overrideRaw = approvalOverrides[job.id];
                   const hasOverride =
                     overrideRaw !== undefined && overrideRaw.trim() !== '';
+                  const jobGoodnessBonusPct = getJobGoodnessBonusPercent(ch.goodnessScore);
                   const calc = calculateJobPayout({
                     baseRewardCoins: job.rewardCoins,
                     sweetBoostType: boostState.type,
                     sweetBoostValue: Number(boostState.value) || 0,
+                    goodnessMultiplier: getJobGoodnessMultiplier(ch.goodnessScore),
                     overrideRewardCoins: hasOverride ? Number(overrideRaw) : null,
                   });
                   const isRejecting = rejectingJobId === job.id;
@@ -644,6 +632,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                             {describeRecurrence(job)}
                             {job.dueDate ? ` · Due ${formatShortDate(job.dueDate)}` : ''}
                             {job.submittedAtIso ? ` · Submitted ${formatIsoMoment(job.submittedAtIso)}` : ''}
+                            {jobGoodnessBonusPct > 0 ? ` · +${jobGoodnessBonusPct}% Goodness` : ''}
                           </p>
                         </div>
                         <p className="text-sm font-semibold text-[#1B6F50] tabular-nums whitespace-nowrap">
@@ -1037,13 +1026,48 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
             )}
           </section>
 
+          {/* Weekly Adventure awaiting day confirmation */}
+          {weeklyAdventureWaiting && family.weeklyAdventureOffer && (
+            <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-xl font-semibold text-[#1F2320]">
+                  Weekly Gummy Adventure chosen
+                </h2>
+                <p className="text-sm text-[#5B615C] mt-1">
+                  {childMap.get(family.weeklyAdventureOffer.childId)?.name || 'Child'} chose{' '}
+                  <span className="font-semibold text-[#1F2320]">
+                    {adventures.find((a) => a.id === family.weeklyAdventureOffer?.chosenAdventureId)?.title ||
+                      'this week’s activity'}
+                  </span>
+                  . Confirm a suitable day to turn it into a Family Commitment.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTab('shop')}
+                className="px-4 py-2 rounded-lg bg-[#1B6F50] text-white text-xs font-semibold hover:bg-[#13523B] cursor-pointer"
+              >
+                Confirm day in Shop & Adventures
+              </button>
+            </section>
+          )}
+
           {/* Judge Concerns */}
           <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6">
-            <h2 className="font-display text-xl font-semibold text-[#1F2320] mb-4">
-              Open fairness concerns
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h2 className="font-display text-xl font-semibold text-[#1F2320]">
+                Open Gummy Judge cases & concerns
+              </h2>
+              <button
+                type="button"
+                onClick={() => setTab('goodness')}
+                className="text-xs font-medium text-[#3C4D7E] underline underline-offset-2 cursor-pointer"
+              >
+                Open full Judge console
+              </button>
+            </div>
             {openConcerns.length === 0 ? (
-              <p className="text-sm text-[#5B615C]">No open concerns with the Gummy Judge.</p>
+              <p className="text-sm text-[#5B615C]">No open concerns or issues with the Gummy Judge.</p>
             ) : (
               <ul className="divide-y divide-[#E5E1D8]">
                 {openConcerns.map((c) => {
@@ -1055,8 +1079,14 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                         <p className="text-sm font-semibold text-[#1F2320]">{c.title}</p>
                         <p className="text-xs text-[#3C4D7E] mt-0.5">
                           {ch?.name || 'Child'} · {c.kind} · {c.status}
+                          {c.initiatedBy === 'parent' ? ' · Parent-raised issue' : ' · Child concern'}
                         </p>
                         <p className="text-sm text-[#5B615C] mt-1">{c.details}</p>
+                        {c.childResponse && (
+                          <p className="text-xs text-[#1F2320] mt-1 bg-[#F9F8F5] rounded-lg px-2.5 py-1.5">
+                            Child’s response: “{c.childResponse}”
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <input
@@ -1066,7 +1096,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                           onChange={(e) =>
                             setConcernNotes((p) => ({ ...p, [c.id]: e.target.value }))
                           }
-                          placeholder="Write a thoughtful response..."
+                          placeholder="Write a thoughtful note or open full Judge console..."
                           className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs"
                         />
                         {c.status === 'open' && (
@@ -1074,8 +1104,14 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                             type="button"
                             onClick={() =>
                               run(c.id, async () => {
-                                await updateConcernStatus(family.id, c, 'heard', noteVal);
-                                onNotice('Marked concern as listened to.');
+                                await updateConcernStatus(
+                                  family.id,
+                                  c,
+                                  'heard',
+                                  noteVal,
+                                  activeParentName
+                                );
+                                onNotice('Marked case as listened to.');
                               })
                             }
                             className="px-3 py-1.5 rounded-lg border border-[#3C4D7E] text-[#3C4D7E] text-xs font-medium cursor-pointer"
@@ -1085,15 +1121,10 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() =>
-                            run(c.id, async () => {
-                              await updateConcernStatus(family.id, c, 'resolved', noteVal);
-                              onNotice('Concern resolved.');
-                            })
-                          }
+                          onClick={() => setTab('goodness')}
                           className="px-3.5 py-1.5 rounded-lg bg-[#3C4D7E] text-white text-xs font-semibold hover:bg-[#2B3860] cursor-pointer"
                         >
-                          Resolve
+                          Decide in Judge
                         </button>
                       </div>
                     </li>
@@ -2256,7 +2287,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                   Star Savings options
                 </h2>
                 <p className="text-xs text-[#5B615C] mt-0.5">
-                  Configure fixed-term multipliers (no compounding). Goodness bonus is prepared for Stage 8 and is not applied yet.
+                  Configure fixed-term multipliers (no compounding). At maturity, Goodness adds 0% to 10% to profit only (50 = 0%, 100 = 10%, +0.2% per point).
                 </p>
               </div>
               <button
@@ -2728,303 +2759,41 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
             </section>
           </div>
 
-          <div className="lg:col-span-6 space-y-6">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!advTitle.trim()) return;
-                void run('add-adv', async () => {
-                  await createAdventure(family.id, ownerId, {
-                    title: advTitle,
-                    description: advDesc,
-                    scheduledDate: advDate,
-                  });
-                  setAdvTitle('');
-                  setAdvDesc('');
-                  clearParentDraftKeys(family.id, ['advTitle', 'advDesc']);
-                  onNotice('Added free Gummy Adventure.');
-                });
-              }}
-              className="bg-white border border-[#E5E1D8] rounded-2xl p-6 space-y-3.5"
-            >
-              <h2 className="font-display text-xl font-semibold text-[#1F2320]">
-                Suggest a free Gummy Adventure
-              </h2>
-              <input
-                type="text"
-                maxLength={80}
-                required
-                value={advTitle}
-                onChange={(e) => setDraft('advTitle', e.target.value, setAdvTitle)}
-                placeholder="e.g. Board game picnic in the living room"
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm"
-              />
-              <input
-                type="text"
-                maxLength={240}
-                value={advDesc}
-                onChange={(e) => setDraft('advDesc', e.target.value, setAdvDesc)}
-                placeholder="Short idea description"
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm"
-              />
-              <input
-                type="date"
-                value={advDate}
-                onChange={(e) => setAdvDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm tabular-nums"
-              />
-              <button
-                type="submit"
-                className="w-full px-4 py-2.5 rounded-lg border border-[#B8424D] text-[#B8424D] text-sm font-semibold hover:bg-[#FCECEE] cursor-pointer"
-              >
-                Add free adventure
-              </button>
-            </form>
-
-            <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6">
-              <h3 className="font-display text-lg font-semibold mb-3">Family adventures</h3>
-              <ul className="divide-y divide-[#E5E1D8]">
-                {adventures.map((a) => (
-                  <li key={a.id} className="py-3 flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-[#1F2320]">{a.title}</p>
-                      <p className="text-xs text-[#5B615C] tabular-nums">
-                        {formatShortDate(a.scheduledDate)} · {a.status} · {a.favoriteChildIds.length} votes
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAdventureStatus(family.id, a, a.status === 'done' ? 'upcoming' : 'done')
-                        }
-                        className="text-xs text-[#1B6F50] underline underline-offset-2 cursor-pointer"
-                      >
-                        {a.status === 'done' ? 'Reopen' : 'Mark done'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => deleteAdventure(family.id, a.id)}
-                        className="p-1 text-[#7A807A] hover:text-[#B8424D] cursor-pointer"
-                        aria-label={`Delete ${a.title}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          </div>
+          <ParentAdventuresSection
+            family={family}
+            ownerId={ownerId}
+            activeParentName={activeParentName}
+            activeChildren={activeChildren}
+            adventures={adventures}
+            advTitle={advTitle}
+            advDesc={advDesc}
+            advDate={advDate}
+            setAdvTitle={(v) => setDraft('advTitle', v, setAdvTitle)}
+            setAdvDesc={(v) => setDraft('advDesc', v, setAdvDesc)}
+            setAdvDate={setAdvDate}
+            onClearAdvDrafts={() => clearParentDraftKeys(family.id, ['advTitle', 'advDesc'])}
+            busyKey={busyKey}
+            run={run}
+            onNotice={onNotice}
+          />
         </div>
       )}
 
       {/* GOODNESS & JUDGE */}
       {tab === 'goodness' && (
-        <div className="grid lg:grid-cols-12 gap-6 items-start">
-          {/* Goodness Moment */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const ch = childMap.get(goodChildId || firstChildId);
-              if (!ch || !goodTitle.trim()) return;
-              void run('goodness', async () => {
-                const rawDelta = Math.round(Number(goodDelta) || 0);
-                const signed = goodCat === 'Consequence' ? -Math.abs(rawDelta || 3) : Math.abs(rawDelta || 5);
-                const next = await recordGoodnessEvent(family.id, ownerId, ch, {
-                  category: goodCat,
-                  delta: signed,
-                  title: goodTitle,
-                  note: goodNote,
-                });
-                setGoodTitle('');
-                setGoodNote('');
-                clearParentDraftKeys(family.id, ['goodTitle', 'goodNote']);
-                onNotice(`${ch.name}’s Goodness score is now ${next} / 100.`);
-              });
-            }}
-            className="lg:col-span-6 bg-white border border-[#E5E1D8] rounded-2xl p-6 space-y-3.5"
-          >
-            <div>
-              <h2 className="font-display text-xl font-semibold text-[#1F2320]">
-                Log a Goodness moment
-              </h2>
-              <p className="text-xs text-[#5B615C] mt-0.5">
-                No Coins given — kindness gently improves Star returns, Shop discounts, and Job bonuses.
-              </p>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <select
-                value={goodChildId || firstChildId}
-                onChange={(e) => setGoodChildId(e.target.value)}
-                className="px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
-              >
-                {activeChildren.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.goodnessScore})
-                  </option>
-                ))}
-              </select>
-              <select
-                value={goodCat}
-                onChange={(e) => {
-                  const cat = e.target.value as GoodnessCategory;
-                  setGoodCat(cat);
-                  setGoodDelta(cat === 'Consequence' ? '4' : '5');
-                }}
-                className="px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
-              >
-                {GOODNESS_CATS.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <input
-              type="text"
-              maxLength={100}
-              required
-              value={goodTitle}
-              onChange={(e) => setDraft('goodTitle', e.target.value, setGoodTitle)}
-              placeholder={goodCat === 'Consequence' ? 'What needed restoring?' : 'What act of kindness stood out?'}
-              className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm"
-            />
-            <div className="grid grid-cols-3 gap-3">
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={goodDelta}
-                onChange={(e) => setGoodDelta(e.target.value)}
-                className="px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm tabular-nums"
-              />
-              <input
-                type="text"
-                maxLength={200}
-                value={goodNote}
-                onChange={(e) => setDraft('goodNote', e.target.value, setGoodNote)}
-                placeholder="Note (optional)"
-                className="col-span-2 px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={childrenList.length === 0}
-              className="w-full px-4 py-2.5 rounded-lg bg-[#9F6313] text-white text-sm font-semibold hover:bg-[#7B4B0B] cursor-pointer"
-            >
-              {goodCat === 'Consequence' ? 'Record consequence' : 'Record Goodness moment'}
-            </button>
-          </form>
-
-          {/* Commitments & Coin Adjust */}
-          <div className="lg:col-span-6 space-y-6">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const targetChild = comChildId || firstChildId;
-                if (!targetChild || !comTitle.trim()) return;
-                void run('add-com', async () => {
-                  await createCommitment(family.id, ownerId, {
-                    childId: targetChild,
-                    title: comTitle,
-                    promisedBy: comBy,
-                    dueDate: comDue,
-                    note: '',
-                  });
-                  setComTitle('');
-                  clearParentDraftKeys(family.id, ['comTitle']);
-                  onNotice('Family Commitment added.');
-                });
-              }}
-              className="bg-white border border-[#E5E1D8] rounded-2xl p-6 space-y-3.5"
-            >
-              <h2 className="font-display text-xl font-semibold text-[#1F2320]">
-                Add Family Commitment
-              </h2>
-              <div className="grid grid-cols-2 gap-3">
-                <select
-                  value={comChildId || firstChildId}
-                  onChange={(e) => setComChildId(e.target.value)}
-                  className="px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
-                >
-                  {activeChildren.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={comBy}
-                  onChange={(e) => setComBy(e.target.value as 'parent' | 'child')}
-                  className="px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
-                >
-                  <option value="parent">Parent promise</option>
-                  <option value="child">Child promise</option>
-                </select>
-              </div>
-              <input
-                type="text"
-                maxLength={100}
-                required
-                value={comTitle}
-                onChange={(e) => setDraft('comTitle', e.target.value, setComTitle)}
-                placeholder="e.g. Bike ride together on Sunday"
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm"
-              />
-              <input
-                type="date"
-                value={comDue}
-                onChange={(e) => setComDue(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm tabular-nums"
-              />
-              <button
-                type="submit"
-                disabled={activeChildren.length === 0}
-                className="w-full px-4 py-2.5 rounded-lg bg-[#3C4D7E] text-white text-sm font-semibold hover:bg-[#2B3860] cursor-pointer"
-              >
-                Save commitment
-              </button>
-            </form>
-          </div>
-
-          {commitments.length > 0 && (
-            <section className="lg:col-span-12 bg-white border border-[#E5E1D8] rounded-2xl p-6">
-              <h3 className="font-display text-lg font-semibold mb-3">All Commitments</h3>
-              <ul className="divide-y divide-[#E5E1D8]">
-                {commitments.map((c) => (
-                  <li key={c.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-[#1F2320]">{c.title}</p>
-                      <p className="text-xs text-[#5B615C] tabular-nums">
-                        {childMap.get(c.childId)?.name || 'Child'} · {c.promisedBy === 'parent' ? 'Parent promise' : 'Child promise'} · {formatShortDate(c.dueDate)} · {c.status}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      {c.status !== 'kept' && (
-                        <button
-                          type="button"
-                          onClick={() => updateCommitmentStatus(family.id, c, 'kept')}
-                          className="text-xs text-[#1B6F50] underline underline-offset-2 cursor-pointer"
-                        >
-                          Mark kept
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => deleteCommitment(family.id, c.id)}
-                        className="p-1 text-[#7A807A] hover:text-[#B8424D] cursor-pointer"
-                        aria-label={`Delete ${c.title}`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </div>
+        <ParentGoodnessJudgeSection
+          family={family}
+          ownerId={ownerId}
+          activeParentName={activeParentName}
+          activeChildren={activeChildren}
+          childrenList={childrenList}
+          commitments={commitments}
+          concerns={concerns}
+          goodnessEvents={goodnessEvents}
+          busyKey={busyKey}
+          run={run}
+          onNotice={onNotice}
+        />
       )}
 
       {/* FAMILY SETTINGS */}

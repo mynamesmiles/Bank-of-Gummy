@@ -381,7 +381,8 @@ export default function App() {
   const waitingCount =
     data.jobs.filter((j) => j.status === 'submitted' && (j.seriesState || 'active') !== 'archived').length +
     data.shopRequests.filter((r) => r.status === 'pending').length +
-    data.concerns.filter((c) => c.status !== 'resolved').length;
+    data.concerns.filter((c) => c.status !== 'resolved').length +
+    (family.weeklyAdventureOffer?.status === 'child_chosen' ? 1 : 0);
 
   const navItems: { key: ActiveTab; label: string }[] =
     sessionMode === 'parent'
@@ -927,6 +928,7 @@ export default function App() {
                     shopItems={data.shopItems}
                     shopRequests={data.shopRequests}
                     adventures={data.adventures}
+                    weeklyAdventureOffer={family.weeklyAdventureOffer || null}
                     readOnlyPreview={sessionMode === 'parent'}
                     onNotice={setNotice}
                   />
@@ -936,6 +938,7 @@ export default function App() {
                   <JudgeHub
                     familyId={family.id}
                     ownerId={user.uid}
+                    currencyName={family.currencyName}
                     child={activeChild}
                     commitments={data.commitments}
                     concerns={data.concerns}
@@ -965,6 +968,7 @@ export default function App() {
                     adventures={data.adventures}
                     commitments={data.commitments}
                     concerns={data.concerns}
+                    goodnessEvents={data.goodnessEvents}
                     devicePrefs={devicePrefs}
                     onSaveDevicePrefs={handleSaveDevicePrefs}
                     onPreviewChild={(childId) => {

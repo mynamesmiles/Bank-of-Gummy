@@ -68,6 +68,26 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId));
     }
 
+    function isValidWeeklyAdventureOffer(offer) {
+      return offer is map
+        && offer.keys().hasAll(['weekKey', 'childId', 'optionIds', 'status', 'offeredBy', 'offeredAtIso'])
+        && offer.keys().hasOnly([
+          'weekKey', 'childId', 'optionIds', 'chosenAdventureId', 'chosenByChildId',
+          'confirmedDate', 'commitmentId', 'status', 'offeredBy', 'offeredAtIso', 'skipReason'
+        ])
+        && isValidDateStr(offer.weekKey)
+        && isValidOptionalId(offer.childId)
+        && offer.optionIds is list && offer.optionIds.size() <= 2
+        && offer.status in ['offered', 'child_chosen', 'confirmed', 'skipped']
+        && offer.offeredBy is string && offer.offeredBy.size() <= 80
+        && offer.offeredAtIso is string && offer.offeredAtIso.size() <= 40
+        && (!('chosenAdventureId' in offer) || isValidOptionalId(offer.chosenAdventureId))
+        && (!('chosenByChildId' in offer) || isValidOptionalId(offer.chosenByChildId))
+        && (!('confirmedDate' in offer) || isValidOptionalDateStr(offer.confirmedDate))
+        && (!('commitmentId' in offer) || isValidOptionalId(offer.commitmentId))
+        && (!('skipReason' in offer) || (offer.skipReason is string && offer.skipReason.size() <= 220));
+    }
+
     // --- Entity Validation Blueprints (exact sync with firebase-blueprint.json) ---
     function isValidFamilyCreate(data) {
       return data.keys().hasAll(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'timezone', 'schemaVersion', 'inactivityTimeoutMinutes', 'createdAt', 'updatedAt'])
@@ -88,7 +108,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'name', 'parentDisplayName', 'currencyName', 'parentPin', 'timezone',
           'schemaVersion', 'inactivityTimeoutMinutes', 'parents', 'starSavingOptions',
-          'createdAt', 'updatedAt'
+          'weeklyAdventureOffer', 'createdAt', 'updatedAt'
         ])
         && isOwnerField(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
@@ -100,6 +120,7 @@ service cloud.firestore {
         && (!('inactivityTimeoutMinutes' in data) || isValidIntRange(data.inactivityTimeoutMinutes, 1, 120))
         && (!('parents' in data) || (data.parents is list && data.parents.size() <= 10))
         && (!('starSavingOptions' in data) || (data.starSavingOptions is list && data.starSavingOptions.size() <= 12))
+        && (!('weeklyAdventureOffer' in data) || data.weeklyAdventureOffer == null || isValidWeeklyAdventureOffer(data.weeklyAdventureOffer))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -253,7 +274,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'childId', 'label', 'principalCoins', 'baseRatePercent',
-          'goodnessBonusPercent', 'termDays', 'startDate', 'maturesDate', 'status',
+          'goodnessBonusPercent', 'goodnessScoreAtMaturity', 'goodnessBonusOnProfitCoins',
+          'termDays', 'startDate', 'maturesDate', 'status',
           'multiplier', 'earlyBreakEnabled', 'expectedProfitCoins', 'actualPaidCoins',
           'processedAtIso', 'createdAt', 'updatedAt'
         ])
@@ -262,7 +284,9 @@ service cloud.firestore {
         && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
         && isValidIntRange(data.principalCoins, 1, 1000000)
         && isValidIntRange(data.baseRatePercent, 0, 50)
-        && isValidIntRange(data.goodnessBonusPercent, 0, 30)
+        && data.goodnessBonusPercent is number && data.goodnessBonusPercent >= 0 && data.goodnessBonusPercent <= 30
+        && (!('goodnessScoreAtMaturity' in data) || isValidIntRange(data.goodnessScoreAtMaturity, 50, 100))
+        && (!('goodnessBonusOnProfitCoins' in data) || isValidIntRange(data.goodnessBonusOnProfitCoins, 0, 1000000))
         && isValidIntRange(data.termDays, 1, 365)
         && isValidDateStr(data.startDate)
         && isValidDateStr(data.maturesDate)
@@ -324,7 +348,7 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && isValidShopCategory(data.category)
         && isValidIntRange(data.quotedPriceCoins, 0, 1000000)
-        && isValidIntRange(data.discountPercent, 0, 50)
+        && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 50
         && data.wishNote is string && data.wishNote.size() <= 220
         && data.status in ['pending', 'approved', 'declined', 'cancelled']
         && data.decisionNote is string && data.decisionNote.size() <= 200
@@ -347,55 +371,127 @@ service cloud.firestore {
 
     function isValidAdventure(data) {
       return data.keys().hasAll(['ownerId', 'title', 'description', 'scheduledDate', 'favoriteChildIds', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'title', 'description', 'scheduledDate', 'favoriteChildIds', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'scheduledDate', 'favoriteChildIds', 'status',
+          'inPool', 'lastOfferedAtIso', 'lastChosenAtIso', 'timesChosen', 'createdAt', 'updatedAt'
+        ])
         && isOwnerField(data)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && data.description is string && data.description.size() <= 240
         && isValidDateStr(data.scheduledDate)
         && isValidFavoriteList(data.favoriteChildIds)
         && data.status in ['upcoming', 'done']
+        && (!('inPool' in data) || data.inPool is bool)
+        && (!('lastOfferedAtIso' in data) || (data.lastOfferedAtIso is string && data.lastOfferedAtIso.size() <= 40))
+        && (!('lastChosenAtIso' in data) || (data.lastChosenAtIso is string && data.lastChosenAtIso.size() <= 40))
+        && (!('timesChosen' in data) || isValidIntRange(data.timesChosen, 0, 10000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidCommitment(data) {
       return data.keys().hasAll(['ownerId', 'childId', 'title', 'promisedBy', 'dueDate', 'status', 'note', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'childId', 'title', 'promisedBy', 'dueDate', 'status', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'title', 'promisedBy', 'promisedByName', 'dueDate', 'status', 'note',
+          'adventureId', 'explanation', 'parentConfirmed', 'parentConfirmedAtIso',
+          'childConfirmed', 'childConfirmedAtIso', 'disputed', 'disputeReason', 'disputedAtIso',
+          'linkedConcernId', 'history', 'createdAt', 'updatedAt'
+        ])
         && isOwnerField(data)
         && isValidId(data.childId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
         && data.promisedBy in ['parent', 'child']
+        && (!('promisedByName' in data) || (data.promisedByName is string && data.promisedByName.size() <= 80))
         && isValidDateStr(data.dueDate)
-        && data.status in ['active', 'kept', 'needs_talk']
+        && data.status in ['awaiting_response', 'scheduled', 'completed', 'postponed', 'cancelled', 'active', 'kept', 'needs_talk']
         && data.note is string && data.note.size() <= 220
+        && (!('adventureId' in data) || isValidOptionalId(data.adventureId))
+        && (!('explanation' in data) || (data.explanation is string && data.explanation.size() <= 240))
+        && (!('parentConfirmed' in data) || data.parentConfirmed is bool)
+        && (!('parentConfirmedAtIso' in data) || (data.parentConfirmedAtIso is string && data.parentConfirmedAtIso.size() <= 40))
+        && (!('childConfirmed' in data) || data.childConfirmed is bool)
+        && (!('childConfirmedAtIso' in data) || (data.childConfirmedAtIso is string && data.childConfirmedAtIso.size() <= 40))
+        && (!('disputed' in data) || data.disputed is bool)
+        && (!('disputeReason' in data) || (data.disputeReason is string && data.disputeReason.size() <= 240))
+        && (!('disputedAtIso' in data) || (data.disputedAtIso is string && data.disputedAtIso.size() <= 40))
+        && (!('linkedConcernId' in data) || isValidOptionalId(data.linkedConcernId))
+        && (!('history' in data) || (data.history is list && data.history.size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidConcern(data) {
       return data.keys().hasAll(['ownerId', 'childId', 'kind', 'title', 'details', 'status', 'resolutionNote', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'childId', 'kind', 'title', 'details', 'status', 'resolutionNote', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'initiatedBy', 'kind', 'title', 'details', 'issueDate',
+          'raisedBy', 'relatedCommitmentId', 'status', 'childResponse', 'childRespondedAtIso',
+          'resolutionNote', 'outcomeType', 'originalFineCoins', 'suggestedFineCoins', 'finalFineCoins',
+          'originalRestrictionMinutes', 'suggestedRestrictionMinutes', 'finalRestrictionMinutes',
+          'privilegeDescription', 'goodnessScoreAtDecision', 'goodnessReductionPercent',
+          'compensationCoins', 'decisionReason', 'decidedBy', 'decidedAtIso',
+          'linkedTxIds', 'auditTrail', 'createdAt', 'updatedAt'
+        ])
         && isOwnerField(data)
         && isValidId(data.childId)
-        && data.kind in ['Unfairness', 'Broken Promise', 'Accountability', 'Consequence']
+        && (!('initiatedBy' in data) || data.initiatedBy in ['parent', 'child'])
+        && data.kind in [
+          'Broken Family Promise', 'Missed Activity', 'Unfairness', 'Parent Lost Temper',
+          'Parent Issue', 'Broken Promise', 'Accountability', 'Consequence'
+        ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
         && data.details is string && data.details.size() <= 400
-        && data.status in ['open', 'heard', 'resolved']
+        && (!('issueDate' in data) || isValidOptionalDateStr(data.issueDate))
+        && (!('raisedBy' in data) || (data.raisedBy is string && data.raisedBy.size() <= 80))
+        && (!('relatedCommitmentId' in data) || isValidOptionalId(data.relatedCommitmentId))
+        && data.status in ['open', 'child_responded', 'heard', 'resolved']
+        && (!('childResponse' in data) || (data.childResponse is string && data.childResponse.size() <= 400))
+        && (!('childRespondedAtIso' in data) || (data.childRespondedAtIso is string && data.childRespondedAtIso.size() <= 40))
         && data.resolutionNote is string && data.resolutionNote.size() <= 300
+        && (!('outcomeType' in data) || data.outcomeType in [
+          'warning', 'coin_deduction', 'privilege_restriction', 'no_consequence',
+          'apology', 'explanation', 'makeup_activity', 'reschedule',
+          'coin_compensation', 'privilege_treat', 'family_time', 'declined_with_explanation'
+        ])
+        && (!('originalFineCoins' in data) || isValidIntRange(data.originalFineCoins, 0, 100000))
+        && (!('suggestedFineCoins' in data) || isValidIntRange(data.suggestedFineCoins, 0, 100000))
+        && (!('finalFineCoins' in data) || isValidIntRange(data.finalFineCoins, 0, 100000))
+        && (!('originalRestrictionMinutes' in data) || isValidIntRange(data.originalRestrictionMinutes, 0, 43200))
+        && (!('suggestedRestrictionMinutes' in data) || isValidIntRange(data.suggestedRestrictionMinutes, 0, 43200))
+        && (!('finalRestrictionMinutes' in data) || isValidIntRange(data.finalRestrictionMinutes, 0, 43200))
+        && (!('privilegeDescription' in data) || (data.privilegeDescription is string && data.privilegeDescription.size() <= 160))
+        && (!('goodnessScoreAtDecision' in data) || isValidIntRange(data.goodnessScoreAtDecision, 50, 100))
+        && (!('goodnessReductionPercent' in data) || isValidIntRange(data.goodnessReductionPercent, 0, 50))
+        && (!('compensationCoins' in data) || isValidIntRange(data.compensationCoins, 0, 100000))
+        && (!('decisionReason' in data) || (data.decisionReason is string && data.decisionReason.size() <= 300))
+        && (!('decidedBy' in data) || (data.decidedBy is string && data.decidedBy.size() <= 80))
+        && (!('decidedAtIso' in data) || (data.decidedAtIso is string && data.decidedAtIso.size() <= 40))
+        && (!('linkedTxIds' in data) || (data.linkedTxIds is list && data.linkedTxIds.size() <= 20))
+        && (!('auditTrail' in data) || (data.auditTrail is list && data.auditTrail.size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidGoodnessEvent(data) {
       return data.keys().hasAll(['ownerId', 'childId', 'category', 'delta', 'scoreAfter', 'title', 'note', 'createdAt'])
-        && data.keys().hasOnly(['ownerId', 'childId', 'category', 'delta', 'scoreAfter', 'title', 'note', 'createdAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'category', 'delta', 'scoreBefore', 'scoreAfter',
+          'title', 'note', 'recordedBy', 'recordedDate', 'relatedEventId', 'createdAt'
+        ])
         && isOwnerField(data)
         && isValidId(data.childId)
-        && data.category in ['Kindness', 'Honesty', 'Helpfulness', 'Responsibility', 'Consequence']
-        && isValidIntRange(data.delta, -20, 20)
-        && isValidIntRange(data.scoreAfter, 0, 100)
+        && data.category in [
+          'Kindness', 'Honesty', 'Helpfulness', 'Responsibility',
+          'Trust', 'Contribution', 'Keeping Promises', 'Consequence'
+        ]
+        && isValidIntRange(data.delta, -25, 25)
+        && data.delta != 0
+        && (!('scoreBefore' in data) || isValidIntRange(data.scoreBefore, 0, 100))
+        && isValidIntRange(data.scoreAfter, 50, 100)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
         && data.note is string && data.note.size() <= 200
+        && (!('recordedBy' in data) || (data.recordedBy is string && data.recordedBy.size() <= 80))
+        && (!('recordedDate' in data) || isValidDateStr(data.recordedDate))
+        && (!('relatedEventId' in data) || isValidOptionalId(data.relatedEventId))
         && data.createdAt is timestamp;
     }
 
@@ -417,7 +513,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         // Forbid writing any new non-empty plaintext parentPin; only allow clearing legacy field to ''
         && (!('parentPin' in incoming().diff(existing()).affectedKeys()) || incoming().parentPin == '')
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentDisplayName', 'currencyName', 'timezone', 'inactivityTimeoutMinutes', 'parentPin', 'parents', 'starSavingOptions', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'parentDisplayName', 'currencyName', 'timezone',
+          'inactivityTimeoutMinutes', 'parentPin', 'parents', 'starSavingOptions',
+          'weeklyAdventureOffer', 'updatedAt'
+        ]);
       allow delete: if false;
 
       // --- Hashed PIN Credentials (household safeguard, app-level) ---
@@ -486,8 +586,9 @@ service cloud.firestore {
             // Legacy action compatibility
             || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'nextAllowanceDate', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'updatedAt'])
-            // Action: Update Goodness Score
-            || incoming().diff(existing()).affectedKeys().hasOnly(['goodnessScore', 'updatedAt'])
+            // Action: Update Goodness Score (Stage 8 enforces 50..100 on goodnessScore update)
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['goodnessScore', 'updatedAt'])
+              && isValidIntRange(incoming().goodnessScore, 50, 100))
             // Action: Update Current Goal
             || incoming().diff(existing()).affectedKeys().hasOnly(['goalTitle', 'goalTargetCoins', 'goalShopItemId', 'updatedAt'])
           );
@@ -638,7 +739,12 @@ service cloud.firestore {
           && isFamilyOwner(familyId)
           && incoming().status in ['matured', 'withdrawn_early']
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualPaidCoins', 'processedAtIso', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'actualPaidCoins', 'goodnessBonusPercent',
+              'goodnessScoreAtMaturity', 'goodnessBonusOnProfitCoins',
+              'processedAtIso', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualPaidCoins', 'processedAtIso', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           );
         allow delete: if false;
@@ -702,7 +808,7 @@ service cloud.firestore {
         allow delete: if isVerified() && isValidId(familyId) && isValidId(reqId) && existing().ownerId == request.auth.uid && existing().status == 'pending' && isFamilyOwner(familyId);
       }
 
-      // --- Gummy Adventures (Free Weekly Family Activities) ---
+      // --- Gummy Adventures (Free Weekly Family Activities Pool) ---
       match /adventures/{advId} {
         allow get: if isVerified() && isValidId(familyId) && isValidId(advId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
         allow list: if isVerified() && existing().ownerId == request.auth.uid;
@@ -723,20 +829,25 @@ service cloud.firestore {
           && (
             // Action: Toggle favorite
             incoming().diff(existing()).affectedKeys().hasOnly(['favoriteChildIds', 'updatedAt'])
-            // Action: Edit or mark done
-            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'scheduledDate', 'status', 'updatedAt'])
+            // Action: Edit pool item or mark done
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'scheduledDate', 'status', 'inPool', 'updatedAt'])
+            // Action: Record weekly offer timestamp
+            || incoming().diff(existing()).affectedKeys().hasOnly(['lastOfferedAtIso', 'updatedAt'])
+            // Action: Record weekly selection & confirmation count
+            || incoming().diff(existing()).affectedKeys().hasOnly(['scheduledDate', 'lastChosenAtIso', 'timesChosen', 'updatedAt'])
           );
         allow delete: if isVerified() && isValidId(familyId) && isValidId(advId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
       }
 
       // --- Family Commitments ---
       match /commitments/{commId} {
-        allow get: if isVerified() && isValidId(familyId) && isValidId(commId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        // Allow owner to check non-existent deterministic adventure commitment ID during runTransaction (resource == null).
+        allow get: if isVerified() && isValidId(familyId) && isValidId(commId) && isFamilyOwner(familyId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(familyId) && isValidId(commId)
           && isValidCommitment(incoming())
-          && incoming().status == 'active'
+          && incoming().status in ['awaiting_response', 'scheduled', 'active']
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
@@ -745,19 +856,25 @@ service cloud.firestore {
           && isValidId(familyId) && isValidId(commId)
           && isValidCommitment(incoming())
           && existing().ownerId == request.auth.uid
-          && existing().status != 'kept'
           && incoming().ownerId == existing().ownerId
           && incoming().childId == existing().childId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'dueDate', 'title', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'note', 'dueDate', 'title', 'explanation',
+            'parentConfirmed', 'parentConfirmedAtIso',
+            'childConfirmed', 'childConfirmedAtIso',
+            'disputed', 'disputeReason', 'disputedAtIso',
+            'linkedConcernId', 'history', 'updatedAt'
+          ]);
         allow delete: if isVerified() && isValidId(familyId) && isValidId(commId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
       }
 
-      // --- Fairness Concerns (Gummy Judge) ---
+      // --- Fairness Concerns & Gummy Judge Cases ---
       match /concerns/{concernId} {
-        allow get: if isVerified() && isValidId(familyId) && isValidId(concernId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        // Allow owner to check non-existent deterministic dispute concern ID during runTransaction (resource == null).
+        allow get: if isVerified() && isValidId(familyId) && isValidId(concernId) && isFamilyOwner(familyId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(familyId) && isValidId(concernId)
@@ -771,13 +888,34 @@ service cloud.firestore {
           && isValidId(familyId) && isValidId(concernId)
           && isValidConcern(incoming())
           && existing().ownerId == request.auth.uid
-          && existing().status != 'resolved'
           && incoming().ownerId == existing().ownerId
           && incoming().childId == existing().childId
           && incoming().createdAt == existing().createdAt
+          && (!('initiatedBy' in existing()) || incoming().initiatedBy == existing().initiatedBy)
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'updatedAt']);
+          // Preserve append-only audit trail (cannot shrink unless capped at 20)
+          && (!('auditTrail' in existing()) || (
+            'auditTrail' in incoming()
+            && (incoming().auditTrail.size() >= existing().auditTrail.size() || existing().auditTrail.size() == 20)
+          ))
+          && (
+            // Action: Child submits response on an open parent-raised issue
+            (existing().status != 'resolved'
+              && incoming().status == 'child_responded'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['childResponse', 'childRespondedAtIso', 'status', 'auditTrail', 'updatedAt']))
+            // Action: Parent updates status / resolution note
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'auditTrail', 'updatedAt'])
+            // Action: Parent makes final Judge decision or amends an existing decision (preserving audit trail)
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'outcomeType', 'decisionReason', 'resolutionNote',
+              'decidedBy', 'decidedAtIso',
+              'originalFineCoins', 'suggestedFineCoins', 'finalFineCoins',
+              'originalRestrictionMinutes', 'suggestedRestrictionMinutes', 'finalRestrictionMinutes',
+              'privilegeDescription', 'goodnessScoreAtDecision', 'goodnessReductionPercent',
+              'compensationCoins', 'linkedTxIds', 'auditTrail', 'updatedAt'
+            ])
+          );
         allow delete: if false;
       }
 

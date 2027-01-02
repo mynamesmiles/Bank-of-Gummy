@@ -3,12 +3,13 @@ import { ArrowRight, Check, Target } from 'lucide-react';
 import { ASSETS } from '../lib/assets';
 import { updateChildGoal } from '../lib/bankService';
 import { daysUntil, formatShortDate, todayIso } from '../lib/dates';
-import { getGoodnessBenefits } from '../lib/goodness';
+import { clampGoodnessScore, getGoodnessBenefits } from '../lib/goodness';
 import {
   buildComingUpEvents,
   calculateGoalProgressPercent,
   getEffectiveAllowanceSchedules,
 } from '../lib/stage4to7Logic';
+import { isCommitmentOpen } from '../lib/stage8Logic';
 import {
   ActiveTab,
   Adventure,
@@ -60,7 +61,8 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
   const [savingGoal, setSavingGoal] = useState(false);
   const [showAllComingUp, setShowAllComingUp] = useState(false);
 
-  const goodness = getGoodnessBenefits(child.goodnessScore);
+  const clampedScore = clampGoodnessScore(child.goodnessScore);
+  const goodness = getGoodnessBenefits(clampedScore);
   const childJobs = useMemo(
     () =>
       jobs.filter(
@@ -85,7 +87,7 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
     [shopRequests, child.id]
   );
   const openCommitments = useMemo(
-    () => commitments.filter((c) => c.childId === child.id && c.status !== 'kept'),
+    () => commitments.filter((c) => c.childId === child.id && isCommitmentOpen(c.status)),
     [commitments, child.id]
   );
   const openConcerns = useMemo(
@@ -107,9 +109,10 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
         bills: childBills,
         savings: childSavings,
         adventures,
+        commitments,
         today: todayIso(),
       }),
-    [child, currencyName, childBills, childSavings, adventures]
+    [child, currencyName, childBills, childSavings, adventures, commitments]
   );
   const visibleComingUp = showAllComingUp ? comingUp : comingUp.slice(0, 5);
 
@@ -292,7 +295,7 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
                 {goodness.tierName}
               </h2>
               <p className="font-mono text-sm text-[#5B615C] tabular-nums mt-0.5">
-                Score {child.goodnessScore} / 100
+                Score {clampedScore} / 100
               </p>
             </div>
           </div>
@@ -301,7 +304,7 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
             <div className="h-2 w-full rounded-full bg-[#FBF3E2] overflow-hidden mb-2">
               <div
                 className="h-full rounded-full bg-[#9F6313] transition-transform duration-300 origin-left"
-                style={{ transform: `scaleX(${Math.max(0.03, child.goodnessScore / 100)})` }}
+                style={{ transform: `scaleX(${Math.max(0.03, (clampedScore - 50) / 50)})` }}
               />
             </div>
             <p className="text-xs text-[#5B615C] leading-relaxed">{goodness.description}</p>
@@ -312,7 +315,7 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
               <p className="font-mono text-sm font-semibold text-[#1B6F50] tabular-nums">
                 +{goodness.starBonusPercent}%
               </p>
-              <p className="text-[11px] text-[#5B615C]">Star return</p>
+              <p className="text-[11px] text-[#5B615C]">Star profit</p>
             </div>
             <div>
               <p className="font-mono text-sm font-semibold text-[#B8424D] tabular-nums">
