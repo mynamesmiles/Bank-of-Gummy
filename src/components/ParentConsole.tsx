@@ -3,13 +3,11 @@ import { Archive, Copy, Eye, KeyRound, Lock, Pause, Pencil, Play, Plus, RotateCc
 import {
   addChild,
   addParentProfile,
-  approveJobAndPay,
   archiveChild,
   createBill,
   createJobsForChildren,
   createShopItem,
   creditTransaction,
-  decideShopRequest,
   delegateJob,
   deleteBill,
   deleteJob,
@@ -19,7 +17,6 @@ import {
   processDueAllowances,
   processDueMiniBills,
   processDueStarMaturities,
-  rejectJobOccurrence,
   restoreChild,
   saveChildAllowances,
   setBillStatus,
@@ -30,7 +27,6 @@ import {
   toggleShopItemActive,
   updateBill,
   updateChildProfile,
-  updateConcernStatus,
   updateFamilySettings,
   updateFamilyStarOptions,
   updateJob,
@@ -87,6 +83,7 @@ import {
   JobRecurrenceType,
   MiniBill,
   ModernShopCategory,
+  ParentSection,
   PinCredential,
   ShopItem,
   ShopRequest,
@@ -100,6 +97,7 @@ import { HeroTrack } from './HeroTrack';
 import { ManualAdjustmentCard } from './ManualAdjustmentCard';
 import { ParentAdventuresSection } from './ParentAdventuresSection';
 import { ParentGoodnessJudgeSection } from './ParentGoodnessJudgeSection';
+import { ParentHome } from './ParentHome';
 import { TransactionLedger } from './TransactionLedger';
 
 interface ParentConsoleProps {
@@ -107,6 +105,8 @@ interface ParentConsoleProps {
   ownerId: string;
   activeParentId: string;
   activeParentName: string;
+  section?: ParentSection;
+  onSectionChange?: (section: ParentSection) => void;
   childrenList: ChildProfile[];
   pinCredentials: PinCredential[];
   transactions: CoinTransaction[];
@@ -134,8 +134,6 @@ interface ParentConsoleProps {
   onNotice: (msg: string) => void;
 }
 
-type ParentTab = 'decisions' | 'ledger' | 'jobs' | 'shop' | 'goodness' | 'family';
-
 const ALLOWANCE_DAYS: AllowanceDay[] = [
   'Sunday',
   'Monday',
@@ -152,6 +150,8 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   ownerId,
   activeParentId,
   activeParentName,
+  section,
+  onSectionChange,
   childrenList,
   pinCredentials,
   transactions,
@@ -171,7 +171,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   devicePrefs,
   onSaveDevicePrefs,
   onPreviewChild,
-  onLockParent,
+  onLockParent: _onLockParent,
   onGoogleReauthForPin,
   onNotice,
 }) => {
@@ -181,18 +181,14 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   const initialDrafts = loadParentDrafts(family.id);
   const [hasRestoredDraft] = useState(() => Object.keys(initialDrafts).length > 0);
 
-  const [tab, setTab] = useState<ParentTab>('decisions');
+  const [internalTab, setInternalTab] = useState<ParentSection>('decisions');
+  const tab = section ?? internalTab;
+  const setTab = (next: ParentSection) => {
+    setInternalTab(next);
+    onSectionChange?.(next);
+  };
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-
-  // Decisions notes/prices & alternative offers
-  const [reqNotes, setReqNotes] = useState<Record<string, string>>({});
-  const [reqPrices, setReqPrices] = useState<Record<string, string>>({});
-  const [reqAltOpen, setReqAltOpen] = useState<Record<string, boolean>>({});
-  const [reqAltTitle, setReqAltTitle] = useState<Record<string, string>>({});
-  const [reqAltPrice, setReqAltPrice] = useState<Record<string, string>>({});
-  const [reqAltNote, setReqAltNote] = useState<Record<string, string>>({});
-  const [concernNotes, setConcernNotes] = useState<Record<string, string>>({});
 
   // Jobs form (text drafts preserved across lock/mode switches)
   const [jobChildIds, setJobChildIds] = useState<string[]>(
@@ -222,14 +218,6 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   const [editJobBoostType, setEditJobBoostType] = useState<SweetBoostType>('none');
   const [editJobBoostValue, setEditJobBoostValue] = useState('5');
 
-  // Decisions approval overrides & rejection state
-  const [approvalBoosts, setApprovalBoosts] = useState<
-    Record<string, { type: SweetBoostType; value: string }>
-  >({});
-  const [approvalOverrides, setApprovalOverrides] = useState<Record<string, string>>({});
-  const [rejectingJobId, setRejectingJobId] = useState<string | null>(null);
-  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
-  const [rejectAllowRetry, setRejectAllowRetry] = useState<Record<string, boolean>>({});
   const catchUpKeyRef = useRef<string>('');
 
   // Multiple Allowances editor state
@@ -510,637 +498,67 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
     }
   };
 
+  const sectionHeading: Record<ParentSection, { title: string; subtitle: string }> = {
+    decisions: { title: family.name, subtitle: 'Parent home' },
+    ledger: { title: 'Gummy Banker', subtitle: 'Balances & ledger' },
+    jobs: { title: 'Jobs, Allowances & Bills', subtitle: 'Recurring tasks, pocket money & Star Savings' },
+    shop: { title: 'Gummy Shop & Adventures', subtitle: 'Rewards & weekly family picks' },
+    goodness: { title: 'Gummy Judge', subtitle: 'Cases, promises & Hero Score' },
+    family: { title: 'Family settings', subtitle: 'Children, PINs, device & backups' },
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <section className="flex flex-wrap items-end justify-between gap-4 border-b border-[#E5E1D8] pb-5">
+      {/* Compact Parent Header */}
+      <section className="flex flex-wrap items-end justify-between gap-2 border-b border-[#E5E1D8] pb-4">
         <div>
-          <p className="text-xs font-medium text-[#5B615C] mb-1">Parent dashboard</p>
-          <h1 className="font-display text-3xl font-semibold text-[#1F2320]">
-            {family.name}
+          <p className="text-xs font-medium text-[#5B615C]">{sectionHeading[tab].subtitle}</p>
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#1F2320]">
+            {sectionHeading[tab].title}
           </h1>
-          <p className="text-sm text-[#5B615C] mt-1">
-            Manage allowances, Gummy Jobs, Mini-Bills, Shop rewards, Hero Score, and Judge decisions.
-          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F3F1EC] rounded-xl">
-            {(
-              [
-                ['decisions', `Decisions (${decisionCount})`],
-                ['ledger', 'Ledger'],
-                ['jobs', 'Jobs & Bills'],
-                ['shop', 'Shop & Adventures'],
-                ['goodness', 'Hero Score & Judge'],
-                ['family', 'Family'],
-              ] as [ParentTab, string][]
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTab(key)}
-                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  tab === key
-                    ? 'bg-white text-[#1F2320] shadow-xs'
-                    : 'text-[#5B615C] hover:text-[#1F2320]'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {activeChildren.length > 0 && (
-            <button
-              type="button"
-              onClick={() => onPreviewChild(activeChildren[0].id)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4CEC2] bg-white text-xs font-medium text-[#5B615C] hover:text-[#1F2320] hover:border-[#1F2320]/40 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-              Preview child
-            </button>
-          )}
+        {tab === 'ledger' && (
           <button
             type="button"
-            onClick={onLockParent}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4CEC2] bg-white text-xs font-medium text-[#5B615C] hover:text-[#1F2320] hover:border-[#1F2320]/40 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => setTab('jobs')}
+            className="min-h-[44px] px-3 rounded-xl border border-[#D4CEC2] bg-white text-xs font-semibold text-[#0F5E59] hover:bg-[#F3F1EC] cursor-pointer"
           >
-            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-            Lock
+            Allowances, Bills & Stars
           </button>
-        </div>
+        )}
       </section>
 
       {hasRestoredDraft && (
-        <p className="text-xs text-[#3C5E50] bg-[#E7F3EE]/60 border border-[#1B6F50]/20 rounded-lg px-3.5 py-2">
+        <p className="text-xs text-[#0A433F] bg-[#E6F2F1] border border-[#0F5E59]/20 rounded-xl px-4 py-2.5">
           Unfinished form drafts were restored for this browser session.
         </p>
       )}
 
       {actionError && (
-        <p className="text-sm text-[#B8424D] bg-[#FCECEE] border border-[#B8424D]/20 rounded-lg px-4 py-2.5" role="alert">
+        <p className="text-sm text-[#B8424D] bg-[#FCECEE] border border-[#B8424D]/20 rounded-xl px-4 py-2.5" role="alert">
           {actionError}
         </p>
       )}
 
-      {/* DECISIONS QUEUE */}
+      {/* PARENT HOME ("Needs you" + Children) */}
       {tab === 'decisions' && (
-        <div className="space-y-6">
-          {/* Jobs awaiting check */}
-          <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6">
-            <h2 className="font-display text-xl font-semibold text-[#1F2320] mb-4">
-              Jobs awaiting check
-            </h2>
-            {submittedJobs.length === 0 ? (
-              <p className="text-sm text-[#5B615C]">All caught up — no submitted jobs waiting.</p>
-            ) : (
-              <ul className="divide-y divide-[#E5E1D8]">
-                {submittedJobs.map((job) => {
-                  const ch = childMap.get(job.childId);
-                  if (!ch) return null;
-                  const boostState = approvalBoosts[job.id] ?? {
-                    type: job.sweetBoostType || 'none',
-                    value: String(job.sweetBoostValue || 5),
-                  };
-                  const overrideRaw = approvalOverrides[job.id];
-                  const hasOverride =
-                    overrideRaw !== undefined && overrideRaw.trim() !== '';
-                  const calc = calculateJobPayout({
-                    baseRewardCoins: job.rewardCoins,
-                    sweetBoostType: boostState.type,
-                    sweetBoostValue: Number(boostState.value) || 0,
-                    overrideRewardCoins: hasOverride ? Number(overrideRaw) : null,
-                  });
-                  const isRejecting = rejectingJobId === job.id;
-                  const allowRetry = rejectAllowRetry[job.id] ?? true;
-                  const rejectReason = rejectReasons[job.id] ?? '';
-
-                  return (
-                    <li key={job.id} className="py-4 space-y-3">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-[#1F2320]">
-                            {job.title}
-                          </p>
-                          {job.description && (
-                            <p className="text-xs text-[#5B615C] mt-0.5">{job.description}</p>
-                          )}
-                          <p className="text-xs text-[#5B615C] mt-1 tabular-nums">
-                            {ch.name}
-                            <span aria-hidden="true"> · </span>
-                            {describeRecurrence(job)}
-                            {job.dueDate ? ` · Due ${formatShortDate(job.dueDate)}` : ''}
-                            {job.submittedAtIso ? ` · Submitted ${formatIsoMoment(job.submittedAtIso)}` : ''}
-                          </p>
-                        </div>
-                        <p className="text-sm font-semibold text-[#1B6F50] tabular-nums whitespace-nowrap">
-                          {calc.overridden ? (
-                            <>
-                              <span className="text-xs font-normal text-[#7A807A] line-through mr-1.5">
-                                {calc.calculatedRewardCoins}
-                              </span>
-                              {calc.finalRewardCoins} {family.currencyName}
-                            </>
-                          ) : (
-                            `${calc.finalRewardCoins} ${family.currencyName}`
-                          )}
-                        </p>
-                      </div>
-
-                      <div className="grid sm:grid-cols-12 gap-2.5 items-center">
-                        <select
-                          aria-label={`Sweet Boost for ${job.title}`}
-                          value={boostState.type}
-                          onChange={(e) =>
-                            setApprovalBoosts((prev) => ({
-                              ...prev,
-                              [job.id]: {
-                                type: e.target.value as SweetBoostType,
-                                value: boostState.value,
-                              },
-                            }))
-                          }
-                          className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] bg-white text-xs"
-                        >
-                          <option value="none">No Sweet Boost</option>
-                          <option value="double">Double reward (2×)</option>
-                          <option value="fixed">Extra bonus (+Coins)</option>
-                        </select>
-
-                        {boostState.type === 'fixed' && (
-                          <input
-                            type="number"
-                            min={0}
-                            max={100000}
-                            aria-label="Sweet Boost bonus coins"
-                            value={boostState.value}
-                            onChange={(e) =>
-                              setApprovalBoosts((prev) => ({
-                                ...prev,
-                                [job.id]: { type: 'fixed', value: e.target.value },
-                              }))
-                            }
-                            placeholder="+Bonus"
-                            className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums"
-                          />
-                        )}
-
-                        <input
-                          type="number"
-                          min={0}
-                          max={1000000}
-                          aria-label={`Custom final reward for ${job.title}`}
-                          value={overrideRaw ?? ''}
-                          onChange={(e) =>
-                            setApprovalOverrides((prev) => ({
-                              ...prev,
-                              [job.id]: e.target.value,
-                            }))
-                          }
-                          placeholder={`Final (${calc.calculatedRewardCoins})`}
-                          className={`${
-                            boostState.type === 'fixed' ? 'sm:col-span-3' : 'sm:col-span-4'
-                          } px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums`}
-                        />
-
-                        <div
-                          className={`${
-                            boostState.type === 'fixed' ? 'sm:col-span-4' : 'sm:col-span-5'
-                          } flex items-center justify-end gap-2`}
-                        >
-                          <button
-                            type="button"
-                            disabled={busyKey === job.id}
-                            onClick={() =>
-                              setRejectingJobId(isRejecting ? null : job.id)
-                            }
-                            className="px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs font-medium text-[#5B615C] hover:text-[#B8424D] cursor-pointer"
-                          >
-                            {isRejecting ? 'Cancel' : 'Reject'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyKey === job.id}
-                            onClick={() =>
-                              run(job.id, async () => {
-                                const res = await approveJobAndPay(
-                                  family.id,
-                                  ownerId,
-                                  job,
-                                  ch,
-                                  {
-                                    authorizedBy: activeParentName,
-                                    sweetBoostType: boostState.type,
-                                    sweetBoostValue:
-                                      boostState.type === 'fixed'
-                                        ? Number(boostState.value) || 0
-                                        : 0,
-                                    overrideRewardCoins: hasOverride
-                                      ? Number(overrideRaw)
-                                      : null,
-                                  }
-                                );
-                                setApprovalOverrides((prev) => {
-                                  const next = { ...prev };
-                                  delete next[job.id];
-                                  return next;
-                                });
-                                setApprovalBoosts((prev) => {
-                                  const next = { ...prev };
-                                  delete next[job.id];
-                                  return next;
-                                });
-                                setRejectingJobId((curr) => (curr === job.id ? null : curr));
-                                onNotice(
-                                  res.totalReward > 0
-                                    ? `Approved! Paid ${ch.name} ${res.totalReward} ${family.currencyName}.`
-                                    : `Approved "${job.title}" with 0 ${family.currencyName}.`
-                                );
-                              })
-                            }
-                            className="px-3.5 py-1.5 rounded-lg bg-[#1B6F50] text-white text-xs font-semibold hover:bg-[#13523B] cursor-pointer disabled:opacity-50"
-                          >
-                            Approve & pay
-                          </button>
-                        </div>
-                      </div>
-
-                      {calc.overridden && (
-                        <p className="text-xs text-[#9F6313] tabular-nums">
-                          Original reward: {calc.calculatedRewardCoins} → Final reward: {calc.finalRewardCoins} {family.currencyName}
-                        </p>
-                      )}
-
-                      {isRejecting && (
-                        <div className="bg-[#F9F8F5] border border-[#E5E1D8] rounded-xl p-3 space-y-2.5">
-                          <input
-                            type="text"
-                            maxLength={200}
-                            value={rejectReason}
-                            onChange={(e) =>
-                              setRejectReasons((prev) => ({ ...prev, [job.id]: e.target.value }))
-                            }
-                            placeholder="Optional short reason (e.g. Please put toys in the basket)"
-                            className="w-full px-3 py-1.5 rounded-lg border border-[#D4CEC2] bg-white text-xs"
-                          />
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <label className="inline-flex items-center gap-2 text-xs text-[#5B615C] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={allowRetry}
-                                onChange={(e) =>
-                                  setRejectAllowRetry((prev) => ({
-                                    ...prev,
-                                    [job.id]: e.target.checked,
-                                  }))
-                                }
-                                className="rounded border-[#D4CEC2]"
-                              />
-                              Let {ch.name} try again
-                            </label>
-                            <button
-                              type="button"
-                              disabled={busyKey === job.id}
-                              onClick={() =>
-                                run(job.id, async () => {
-                                  await rejectJobOccurrence(
-                                    family.id,
-                                    job.id,
-                                    rejectReason,
-                                    allowRetry
-                                  );
-                                  setRejectingJobId(null);
-                                  onNotice(
-                                    allowRetry
-                                      ? `Sent "${job.title}" back so ${ch.name} can try again.`
-                                      : `Marked "${job.title}" not approved (no Coins paid).`
-                                  );
-                                })
-                              }
-                              className="px-3.5 py-1.5 rounded-lg bg-[#B8424D] text-white text-xs font-semibold hover:bg-[#93303A] cursor-pointer"
-                            >
-                              Confirm reject
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          {/* Shop & Wish requests */}
-          <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6">
-            <h2 className="font-display text-xl font-semibold text-[#1F2320] mb-4">
-              Shop & wish requests
-            </h2>
-            {pendingReqs.length === 0 ? (
-              <p className="text-sm text-[#5B615C]">No pending purchase or wish requests.</p>
-            ) : (
-              <ul className="divide-y divide-[#E5E1D8]">
-                {pendingReqs.map((req) => {
-                  const ch = childMap.get(req.childId);
-                  if (!ch) return null;
-                  const priceInput = reqPrices[req.id] ?? String(req.quotedPriceCoins);
-                  const noteInput = reqNotes[req.id] ?? '';
-                  const alreadyDeducted = req.deductedCoins ?? 0;
-                  const showAlt = Boolean(reqAltOpen[req.id]);
-                  const altTitle = reqAltTitle[req.id] ?? '';
-                  const altPrice = reqAltPrice[req.id] ?? '';
-                  const altNote = reqAltNote[req.id] ?? '';
-                  const altPayload =
-                    showAlt && altTitle.trim()
-                      ? {
-                          title: altTitle.trim(),
-                          priceCoins: altPrice.trim() !== '' ? Math.max(0, Math.round(Number(altPrice) || 0)) : undefined,
-                          note: altNote.trim(),
-                        }
-                      : undefined;
-                  return (
-                    <li key={req.id} className="py-4 space-y-3">
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <div>
-                          <p className="text-sm font-semibold text-[#1F2320]">{req.title}</p>
-                          <p className="text-xs text-[#5B615C] tabular-nums">
-                            {ch.name} (has {ch.coinBalance} {family.currencyName}) · {normalizeShopCategory(req.category)}
-                            {alreadyDeducted > 0
-                              ? ` · ${alreadyDeducted} ${family.currencyName} locked & deducted`
-                              : req.shopItemId
-                              ? ' · Unpaid / free'
-                              : ' · Custom wish (0 deducted yet)'}
-                          </p>
-                          {typeof req.originalPriceCoins === 'number' &&
-                            req.shopItemId &&
-                            req.originalPriceCoins > 0 && (
-                              <p className="text-xs text-[#5B615C] tabular-nums mt-0.5">
-                                Original {req.originalPriceCoins} · Discount -{req.discountCoins ?? 0} · Final{' '}
-                                <strong>{req.finalPriceCoins ?? alreadyDeducted}</strong> {family.currencyName} (locked)
-                              </p>
-                            )}
-                          {req.wishNote && (
-                            <p className="text-xs text-[#7A807A] mt-1">“{req.wishNote}”</p>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setReqAltOpen((p) => ({ ...p, [req.id]: !showAlt }))
-                          }
-                          className="text-xs text-[#5B615C] underline underline-offset-2 hover:text-[#1F2320] cursor-pointer"
-                        >
-                          {showAlt ? 'Hide alternative' : 'Offer alternative'}
-                        </button>
-                      </div>
-                      {showAlt && (
-                        <div className="grid sm:grid-cols-12 gap-2 p-3 rounded-xl bg-[#F9F8F5] border border-[#E5E1D8]">
-                          <input
-                            type="text"
-                            maxLength={80}
-                            value={altTitle}
-                            onChange={(e) => setReqAltTitle((p) => ({ ...p, [req.id]: e.target.value }))}
-                            placeholder="Alternative reward idea"
-                            className="sm:col-span-5 px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] bg-white text-xs"
-                          />
-                          <input
-                            type="number"
-                            min={0}
-                            max={100000}
-                            value={altPrice}
-                            onChange={(e) => setReqAltPrice((p) => ({ ...p, [req.id]: e.target.value }))}
-                            placeholder="Coins"
-                            className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] bg-white text-xs tabular-nums"
-                          />
-                          <input
-                            type="text"
-                            maxLength={200}
-                            value={altNote}
-                            onChange={(e) => setReqAltNote((p) => ({ ...p, [req.id]: e.target.value }))}
-                            placeholder="Short note about the alternative"
-                            className="sm:col-span-5 px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] bg-white text-xs"
-                          />
-                        </div>
-                      )}
-                      <div className="grid sm:grid-cols-12 gap-2.5 items-center">
-                        <input
-                          type="number"
-                          min={0}
-                          max={100000}
-                          disabled={alreadyDeducted > 0}
-                          title={alreadyDeducted > 0 ? 'Locked at request time' : 'Set price for wish'}
-                          value={alreadyDeducted > 0 ? String(alreadyDeducted) : priceInput}
-                          onChange={(e) =>
-                            setReqPrices((p) => ({ ...p, [req.id]: e.target.value }))
-                          }
-                          placeholder="Coins"
-                          className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums disabled:bg-[#F3F1EC] disabled:text-[#7A807A]"
-                        />
-                        <input
-                          type="text"
-                          maxLength={200}
-                          value={noteInput}
-                          onChange={(e) =>
-                            setReqNotes((p) => ({ ...p, [req.id]: e.target.value }))
-                          }
-                          placeholder="Short note (optional)"
-                          className="sm:col-span-5 px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs"
-                        />
-                        <div className="sm:col-span-5 flex flex-wrap items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            disabled={busyKey === req.id}
-                            onClick={() =>
-                              run(req.id, async () => {
-                                const res = await decideShopRequest(
-                                  family.id,
-                                  ownerId,
-                                  req,
-                                  ch,
-                                  'cancelled',
-                                  noteInput,
-                                  undefined,
-                                  activeParentName,
-                                  altPayload
-                                );
-                                onNotice(
-                                  res.refundedCoins > 0
-                                    ? `Cancelled "${req.title}" and refunded +${res.refundedCoins} ${family.currencyName} to ${ch.name}.`
-                                    : `Cancelled "${req.title}".`
-                                );
-                              })
-                            }
-                            className="px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs font-medium text-[#5B615C] hover:text-[#1F2320] cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyKey === req.id}
-                            onClick={() =>
-                              run(req.id, async () => {
-                                const res = await decideShopRequest(
-                                  family.id,
-                                  ownerId,
-                                  req,
-                                  ch,
-                                  'declined',
-                                  noteInput,
-                                  undefined,
-                                  activeParentName,
-                                  altPayload
-                                );
-                                onNotice(
-                                  res.refundedCoins > 0
-                                    ? `Declined "${req.title}" and refunded +${res.refundedCoins} ${family.currencyName} to ${ch.name}.`
-                                    : `Declined "${req.title}".`
-                                );
-                              })
-                            }
-                            className="px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs font-medium text-[#5B615C] hover:text-[#B8424D] cursor-pointer"
-                          >
-                            Decline
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busyKey === req.id}
-                            onClick={() =>
-                              run(req.id, async () => {
-                                const price = Math.max(0, Math.round(Number(priceInput) || 0));
-                                await decideShopRequest(
-                                  family.id,
-                                  ownerId,
-                                  req,
-                                  ch,
-                                  'approved',
-                                  noteInput,
-                                  price,
-                                  activeParentName,
-                                  altPayload
-                                );
-                                onNotice(`Approved "${req.title}" for ${ch.name}.`);
-                              })
-                            }
-                            className="px-3.5 py-1.5 rounded-lg bg-[#B8424D] text-white text-xs font-semibold hover:bg-[#93303A] cursor-pointer"
-                          >
-                            Approve
-                          </button>
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-
-          {/* Weekly Adventure awaiting day confirmation */}
-          {weeklyAdventureWaiting && family.weeklyAdventureOffer && (
-            <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-xl font-semibold text-[#1F2320]">
-                  Weekly Gummy Adventure chosen
-                </h2>
-                <p className="text-sm text-[#5B615C] mt-1">
-                  {childMap.get(family.weeklyAdventureOffer.childId)?.name || 'Child'} chose{' '}
-                  <span className="font-semibold text-[#1F2320]">
-                    {adventures.find((a) => a.id === family.weeklyAdventureOffer?.chosenAdventureId)?.title ||
-                      'this week’s activity'}
-                  </span>
-                  . Confirm a suitable day to turn it into a Family Commitment.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTab('shop')}
-                className="px-4 py-2 rounded-lg bg-[#1B6F50] text-white text-xs font-semibold hover:bg-[#13523B] cursor-pointer"
-              >
-                Confirm day in Shop & Adventures
-              </button>
-            </section>
-          )}
-
-          {/* Judge Concerns */}
-          <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-              <h2 className="font-display text-xl font-semibold text-[#1F2320]">
-                Open Gummy Judge cases & concerns
-              </h2>
-              <button
-                type="button"
-                onClick={() => setTab('goodness')}
-                className="text-xs font-medium text-[#3C4D7E] underline underline-offset-2 cursor-pointer"
-              >
-                Open full Judge console
-              </button>
-            </div>
-            {openConcerns.length === 0 ? (
-              <p className="text-sm text-[#5B615C]">No open concerns or issues with the Gummy Judge.</p>
-            ) : (
-              <ul className="divide-y divide-[#E5E1D8]">
-                {openConcerns.map((c) => {
-                  const ch = childMap.get(c.childId);
-                  const noteVal = concernNotes[c.id] ?? c.resolutionNote;
-                  return (
-                    <li key={c.id} className="py-4 space-y-2.5">
-                      <div>
-                        <p className="text-sm font-semibold text-[#1F2320]">{c.title}</p>
-                        <p className="text-xs text-[#3C4D7E] mt-0.5">
-                          {ch?.name || 'Child'} · {c.kind} · {c.status}
-                          {c.initiatedBy === 'parent' ? ' · Parent-raised issue' : ' · Child concern'}
-                        </p>
-                        <p className="text-sm text-[#5B615C] mt-1">{c.details}</p>
-                        {c.childResponse && (
-                          <p className="text-xs text-[#1F2320] mt-1 bg-[#F9F8F5] rounded-lg px-2.5 py-1.5">
-                            Child’s response: “{c.childResponse}”
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          maxLength={300}
-                          value={noteVal}
-                          onChange={(e) =>
-                            setConcernNotes((p) => ({ ...p, [c.id]: e.target.value }))
-                          }
-                          placeholder="Write a thoughtful note or open full Judge console..."
-                          className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs"
-                        />
-                        {c.status === 'open' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              run(c.id, async () => {
-                                await updateConcernStatus(
-                                  family.id,
-                                  c,
-                                  'heard',
-                                  noteVal,
-                                  activeParentName
-                                );
-                                onNotice('Marked case as listened to.');
-                              })
-                            }
-                            className="px-3 py-1.5 rounded-lg border border-[#3C4D7E] text-[#3C4D7E] text-xs font-medium cursor-pointer"
-                          >
-                            Mark heard
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setTab('goodness')}
-                          className="px-3.5 py-1.5 rounded-lg bg-[#3C4D7E] text-white text-xs font-semibold hover:bg-[#2B3860] cursor-pointer"
-                        >
-                          Decide in Judge
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </section>
-        </div>
+        <ParentHome
+          family={family}
+          ownerId={ownerId}
+          activeParentName={activeParentName}
+          activeChildren={activeChildren}
+          submittedJobs={submittedJobs}
+          pendingReqs={pendingReqs}
+          openConcerns={openConcerns}
+          adventures={adventures}
+          weeklyAdventureWaiting={weeklyAdventureWaiting}
+          childMap={childMap}
+          busyKey={busyKey}
+          run={run}
+          onOpenTab={setTab}
+          onPreviewChild={onPreviewChild}
+          onNotice={onNotice}
+        />
       )}
 
       {/* LEDGER & MANUAL ADJUSTMENTS */}

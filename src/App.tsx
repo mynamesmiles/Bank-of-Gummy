@@ -1,6 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, reauthenticateWithPopup, signInWithPopup, signOut, User } from 'firebase/auth';
-import { AlertCircle, Check, Lock } from 'lucide-react';
+import {
+  AlertCircle,
+  Briefcase,
+  Check,
+  Home,
+  Landmark,
+  Lock,
+  Scale,
+  Settings,
+  ShoppingBag,
+} from 'lucide-react';
 import { BackupExportCard } from './components/BackupExportCard';
 import { BankerHub } from './components/BankerHub';
 import { ChildOverview } from './components/ChildOverview';
@@ -10,10 +20,10 @@ import { JudgeHub } from './components/JudgeHub';
 import { ParentConsole } from './components/ParentConsole';
 import { PinPadModal } from './components/PinPadModal';
 import { ShopkeeperHub } from './components/ShopkeeperHub';
+import { BottomNavBar, BottomNavItem, GummyCard } from './components/ui';
 import { WelcomeLanding } from './components/WelcomeLanding';
 import { useFamilyData } from './hooks/useFamilyData';
 import { loadAllTransactions, setParentPin, verifyPinAttempt } from './lib/bankService';
-import { AVATAR_SWATCHES } from './lib/dates';
 import {
   DEFAULT_INACTIVITY_MINUTES,
   loadDevicePreferences,
@@ -23,7 +33,14 @@ import { auth, googleProvider } from './lib/firebase';
 import { compareTransactionsNewestFirst } from './lib/ledgerLogic';
 import { isValidPinFormat, MIN_PIN_LENGTH, sanitizePinInput } from './lib/pinCrypto';
 import { getActiveFamilyParents } from './lib/stage4to7Logic';
-import { ActiveTab, CoinTransaction, DevicePreferences, DeviceRole, SessionMode } from './types';
+import {
+  ActiveTab,
+  CoinTransaction,
+  DevicePreferences,
+  DeviceRole,
+  ParentSection,
+  SessionMode,
+} from './types';
 
 type PinTarget = null | { type: 'parent'; parentId: string } | { type: 'child'; childId: string };
 
@@ -34,6 +51,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
+  const [parentSection, setParentSection] = useState<ParentSection>('decisions');
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [sessionMode, setSessionMode] = useState<SessionMode>('locked');
   const [activeParentId, setActiveParentId] = useState<string>('parent');
@@ -96,6 +114,7 @@ export default function App() {
     setPinError(null);
     setShowGoogleRecoveryReset(false);
     setActiveTab(loaded.deviceRole === 'parent' ? 'parent' : 'home');
+    setParentSection('decisions');
     setOlderTransactions([]);
     setOlderLoaded(false);
   }, [family]);
@@ -295,6 +314,7 @@ export default function App() {
           setActiveParentName(matchedParent.displayName);
           setSessionMode('parent');
           setActiveTab('parent');
+          setParentSection('decisions');
           lastActivityRef.current = Date.now();
         } else {
           setSelectedChildId(pinTarget.childId);
@@ -384,23 +404,6 @@ export default function App() {
     data.concerns.filter((c) => c.status !== 'resolved').length +
     (family.weeklyAdventureOffer?.status === 'child_chosen' ? 1 : 0);
 
-  const navItems: { key: ActiveTab; label: string }[] =
-    sessionMode === 'parent'
-      ? [
-          { key: 'parent', label: waitingCount > 0 ? `Parent Desk (${waitingCount})` : 'Parent Desk' },
-          { key: 'home', label: 'Preview Overview' },
-          { key: 'banker', label: 'Preview Banker' },
-          { key: 'shopkeeper', label: 'Preview Shop' },
-          { key: 'judge', label: 'Preview Judge' },
-        ]
-      : [
-          { key: 'home', label: 'Overview' },
-          { key: 'banker', label: 'Banker' },
-          { key: 'shopkeeper', label: 'Shopkeeper' },
-          { key: 'judge', label: 'Judge' },
-        ];
-
-  // Wait for initial subcollection load before checking legacy Parent PIN transition
   const needsLegacyParentPinSetup = !data.loadingData && !parentCred;
   const needsDeviceRoleSetup = !data.loadingData && parentCred && devicePrefs.deviceRole === 'unset';
   const showPinGate =
@@ -409,40 +412,127 @@ export default function App() {
     !needsDeviceRoleSetup &&
     (pinTarget !== null || sessionMode === 'locked');
 
+  const showNavigation =
+    !needsLegacyParentPinSetup &&
+    !needsDeviceRoleSetup &&
+    !showPinGate &&
+    sessionMode !== 'locked';
+
+  const childNavItems: BottomNavItem<ActiveTab>[] = [
+    {
+      key: 'home',
+      label: 'Home',
+      icon: <Home className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'home',
+      tone: 'banker',
+    },
+    {
+      key: 'jobs',
+      label: 'Jobs',
+      icon: <Briefcase className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'jobs',
+      tone: 'banker',
+    },
+    {
+      key: 'banker',
+      label: 'Banker',
+      icon: <Landmark className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'banker',
+      tone: 'banker',
+    },
+    {
+      key: 'shopkeeper',
+      label: 'Shop',
+      icon: <ShoppingBag className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'shopkeeper',
+      tone: 'shop',
+    },
+    {
+      key: 'judge',
+      label: 'Judge',
+      icon: <Scale className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'judge',
+      tone: 'judge',
+    },
+  ];
+
+  const parentNavItems: BottomNavItem<Exclude<ParentSection, 'family'>>[] = [
+    {
+      key: 'decisions',
+      label: 'Home',
+      icon: <Home className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'parent' && parentSection === 'decisions',
+      tone: 'banker',
+      badgeCount: waitingCount,
+    },
+    {
+      key: 'ledger',
+      label: 'Banker',
+      icon: <Landmark className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'parent' && parentSection === 'ledger',
+      tone: 'banker',
+    },
+    {
+      key: 'jobs',
+      label: 'Jobs',
+      icon: <Briefcase className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'parent' && parentSection === 'jobs',
+      tone: 'banker',
+    },
+    {
+      key: 'shop',
+      label: 'Shop',
+      icon: <ShoppingBag className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'parent' && parentSection === 'shop',
+      tone: 'shop',
+    },
+    {
+      key: 'goodness',
+      label: 'Judge',
+      icon: <Scale className="w-5 h-5" aria-hidden="true" />,
+      active: activeTab === 'parent' && parentSection === 'goodness',
+      tone: 'judge',
+    },
+  ];
+
   const renderMainHeader = () => (
     <header className="sticky top-0 z-20 bg-[#F9F8F5]/95 backdrop-blur border-b border-[#E5E1D8]">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
+      <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => handleNavClick('home')}
-          className="font-display text-lg font-semibold tracking-tight text-[#1F2320] whitespace-nowrap shrink-0 cursor-pointer"
+          onClick={() => {
+            if (sessionMode === 'parent') {
+              setActiveTab('parent');
+              setParentSection('decisions');
+            } else {
+              handleNavClick('home');
+            }
+          }}
+          className="font-display text-base sm:text-lg font-semibold tracking-tight text-[#1F2320] whitespace-nowrap shrink-0 cursor-pointer min-h-[44px] flex items-center"
         >
           The Bank of Gummy
         </button>
 
-        {!needsLegacyParentPinSetup && !needsDeviceRoleSetup && sessionMode !== 'locked' && (
-          <nav
-            className="hidden md:flex items-center gap-6 text-sm font-medium"
-            aria-label="Primary navigation"
-          >
-            {navItems.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => handleNavClick(item.key)}
-                className={`py-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
-                  activeTab === item.key
-                    ? 'text-[#1F2320] border-[#1B6F50]'
-                    : 'text-[#5B615C] border-transparent hover:text-[#1F2320]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </nav>
-        )}
-
         <div className="flex items-center gap-2 shrink-0">
+          {showNavigation && sessionMode === 'parent' && (
+            <button
+              type="button"
+              aria-label="Family settings"
+              title="Family settings"
+              onClick={() => {
+                setActiveTab('parent');
+                setParentSection('family');
+              }}
+              className={`w-11 h-11 rounded-xl border flex items-center justify-center cursor-pointer ${
+                activeTab === 'parent' && parentSection === 'family'
+                  ? 'bg-[#E6F2F1] border-[#0F5E59] text-[#0F5E59]'
+                  : 'bg-white border-[#E5E1D8] text-[#5B615C] hover:text-[#1F2320]'
+              }`}
+            >
+              <Settings className="w-5 h-5" aria-hidden="true" />
+            </button>
+          )}
+
           {sessionMode !== 'locked' && !needsLegacyParentPinSetup && !needsDeviceRoleSetup && (
             <button
               type="button"
@@ -451,43 +541,22 @@ export default function App() {
                 setPinTarget(devicePrefs.deviceRole === 'parent' ? { type: 'parent', parentId: defaultParent.id } : null);
                 setPinError(null);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs font-medium text-[#5B615C] hover:text-[#1F2320] whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-xl border border-[#E5E1D8] bg-white text-xs font-semibold text-[#5B615C] hover:text-[#1F2320] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-              Switch / Lock
+              <span>Lock</span>
             </button>
           )}
+
           <button
             type="button"
             onClick={handleSignOut}
-            className="px-3.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs font-medium text-[#5B615C] hover:text-[#1F2320] hover:border-[#1F2320]/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[44px] px-3 rounded-xl border border-[#E5E1D8] bg-white text-xs font-semibold text-[#5B615C] hover:text-[#1F2320] whitespace-nowrap shrink-0 cursor-pointer"
           >
             Sign out
           </button>
         </div>
       </div>
-
-      {!needsLegacyParentPinSetup && !needsDeviceRoleSetup && sessionMode !== 'locked' && (
-        <nav
-          className="md:hidden flex items-center gap-4 px-4 pb-2.5 overflow-x-auto text-xs font-medium"
-          aria-label="Mobile navigation"
-        >
-          {navItems.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => handleNavClick(item.key)}
-              className={`py-1 whitespace-nowrap shrink-0 border-b-2 cursor-pointer ${
-                activeTab === item.key
-                  ? 'text-[#1F2320] border-[#1B6F50]'
-                  : 'text-[#5B615C] border-transparent'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </nav>
-      )}
     </header>
   );
 
@@ -513,7 +582,7 @@ export default function App() {
     <div className="min-h-screen bg-[#F9F8F5] text-[#1F2320] flex flex-col">
       {renderMainHeader()}
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-7 space-y-6">
+      <main className={`flex-1 max-w-5xl w-full mx-auto px-4 py-6 space-y-6 ${showNavigation ? 'pb-24' : ''}`}>
         {data.dataError && (
           <div
             role="alert"
@@ -659,8 +728,9 @@ export default function App() {
             </form>
           ) : pinTarget?.type === 'parent' ? (
             <PinPadModal
-              title={activeParents.length > 1 && targetParentProfile ? `${targetParentProfile.displayName} (Parent)` : 'Parent Mode'}
-              subtitle={`Enter your Parent PIN for ${family.name}.`}
+              title={activeParents.length > 1 && targetParentProfile ? `${targetParentProfile.displayName}` : 'Parent Mode'}
+              cardHolderName={targetParentProfile?.displayName || family.parentDisplayName}
+              subtitle={`Enter Parent PIN · ${family.name}`}
               submitLabel="Enter Parent Mode"
               accentColor="emerald"
               lockedUntilMs={activePinLockMs}
@@ -696,7 +766,8 @@ export default function App() {
             credMap.has(targetChildProfile.id) ? (
               <PinPadModal
                 title={`Hi, ${targetChildProfile.name}!`}
-                subtitle="Enter your secret child PIN to open your bank."
+                cardHolderName={targetChildProfile.name}
+                subtitle="Enter your secret child PIN"
                 submitLabel="Open my bank"
                 accentColor="indigo"
                 lockedUntilMs={activePinLockMs}
@@ -710,25 +781,25 @@ export default function App() {
                 }}
               />
             ) : (
-              <section className="max-w-md mx-auto bg-white border border-[#E5E1D8] rounded-2xl p-8 text-center space-y-4">
+              <section className="max-w-md mx-auto bg-white border border-[#E5E1D8] rounded-2xl p-6 text-center space-y-4">
                 <h1 className="font-display text-2xl font-semibold text-[#1F2320]">
                   {targetChildProfile.name} needs a PIN first
                 </h1>
                 <p className="text-sm text-[#5B615C]">
-                  Ask a parent to open Parent Mode and set a 6-digit PIN for {targetChildProfile.name} in the Family tab.
+                  Ask a parent to open Parent Mode and set a 6-digit PIN for {targetChildProfile.name} in Family settings.
                 </p>
                 <div className="flex flex-col sm:flex-row gap-2 justify-center">
                   <button
                     type="button"
                     onClick={() => setPinTarget(null)}
-                    className="px-4 py-2 rounded-lg border border-[#D4CEC2] text-sm font-medium text-[#5B615C] cursor-pointer"
+                    className="min-h-[44px] px-4 rounded-xl border border-[#D4CEC2] text-sm font-medium text-[#5B615C] cursor-pointer"
                   >
                     Back
                   </button>
                   <button
                     type="button"
                     onClick={() => setPinTarget({ type: 'parent', parentId: defaultParent.id })}
-                    className="px-4 py-2 rounded-lg bg-[#1B6F50] text-white text-sm font-semibold hover:bg-[#13523B] cursor-pointer"
+                    className="min-h-[44px] px-4 rounded-xl bg-[#0F5E59] text-white text-sm font-semibold hover:bg-[#0A433F] cursor-pointer"
                   >
                     Parent Mode
                   </button>
@@ -736,60 +807,50 @@ export default function App() {
               </section>
             )
           ) : (
-            /* Child Selection Screen (Child Device default) */
-            <section className="max-w-2xl mx-auto py-4 space-y-6 text-center">
-              <div>
-                <p className="text-xs font-medium text-[#5B615C] mb-1">{family.name}</p>
+            /* Child Selection Screen */
+            <section className="max-w-xl mx-auto py-2 space-y-6">
+              <div className="text-center space-y-1">
+                <p className="text-xs font-medium text-[#5B615C]">{family.name}</p>
                 <h1 className="font-display text-3xl font-semibold text-[#1F2320]">
                   Who is visiting today?
                 </h1>
-                <p className="text-sm text-[#5B615C] mt-1">
-                  Pick your name and enter your PIN to open your Gummy Bank.
+                <p className="text-sm text-[#5B615C]">
+                  Pick your Gummy Card and enter your PIN.
                 </p>
               </div>
 
               {activeChildren.length === 0 ? (
-                <div className="bg-white border border-[#E5E1D8] rounded-2xl p-8 space-y-3">
-                  <p className="text-sm text-[#5B615C]">
-                    No children are set up yet. A parent can add child profiles and PINs in Parent Mode.
-                  </p>
-                </div>
+                <GummyCard
+                  icon={<Lock className="w-5 h-5" />}
+                  title="No children set up yet"
+                  subtitle="A parent can add child profiles and PINs in Family settings"
+                  tone="banker"
+                />
               ) : (
-                <div className="grid sm:grid-cols-2 gap-3.5">
+                <div className="space-y-2">
                   {activeChildren.map((ch) => {
-                    const swatch = AVATAR_SWATCHES[ch.avatarColor] || AVATAR_SWATCHES.emerald;
-                    const isPreferred = devicePrefs.preferredChildId === ch.id;
                     const hasPin = credMap.has(ch.id);
                     return (
-                      <button
+                      <GummyCard
                         key={ch.id}
-                        type="button"
+                        icon={
+                          <span className="text-base font-bold">
+                            {ch.name.charAt(0).toUpperCase()}
+                          </span>
+                        }
+                        title={ch.name}
+                        subtitle={hasPin ? 'Tap to enter PIN' : 'Parent PIN setup needed'}
+                        statusOrFigure={devicePrefs.preferredChildId === ch.id ? 'Usual' : undefined}
+                        tone="judge"
                         onClick={() => handleRequestChildSwitch(ch.id)}
-                        className={`flex items-center gap-4 p-4 rounded-2xl border bg-white text-left transition hover:border-[#1F2320]/30 cursor-pointer ${
-                          isPreferred ? 'border-[#1B6F50] ring-1 ring-[#1B6F50]/20' : 'border-[#E5E1D8]'
-                        }`}
-                      >
-                        <span
-                          className={`w-12 h-12 rounded-full ${swatch.bg} ${swatch.text} text-lg font-semibold flex items-center justify-center shrink-0`}
-                        >
-                          {ch.name.charAt(0).toUpperCase()}
-                        </span>
-                        <div>
-                          <p className="font-display text-lg font-semibold text-[#1F2320]">
-                            {ch.name}
-                          </p>
-                          <p className="text-xs text-[#5B615C]">
-                            {hasPin ? 'Tap to enter PIN' : 'Parent PIN setup needed'}
-                          </p>
-                        </div>
-                      </button>
+                      />
                     );
                   })}
                 </div>
               )}
 
-              <div className="pt-4 border-t border-[#E5E1D8] space-y-2.5">
-                <p className="text-xs text-[#7A807A]">Parents</p>
+              <div className="pt-4 border-t border-[#E5E1D8] space-y-2">
+                <p className="text-xs text-center text-[#6B716B]">Parents</p>
                 <div className="flex flex-wrap justify-center gap-2">
                   {activeParents.map((p) => (
                     <button
@@ -800,10 +861,10 @@ export default function App() {
                         setShowGoogleRecoveryReset(false);
                         setPinTarget({ type: 'parent', parentId: p.id });
                       }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#D4CEC2] bg-white text-xs font-medium text-[#5B615C] hover:text-[#1F2320] cursor-pointer"
+                      className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-2xl border border-[#E5E1D8] bg-white text-xs font-semibold text-[#1F2320] hover:bg-[#F3F1EC] cursor-pointer"
                     >
-                      <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                      {activeParents.length > 1 ? `${p.displayName} (PIN)` : 'Parent Mode (PIN required)'}
+                      <Lock className="w-3.5 h-3.5 text-[#0F5E59]" aria-hidden="true" />
+                      {activeParents.length > 1 ? `${p.displayName} (PIN)` : 'Parent Mode (PIN)'}
                     </button>
                   ))}
                 </div>
@@ -830,52 +891,49 @@ export default function App() {
 
             {/* Workspace Toolbar: Child Switcher (read-only preview selector in Parent Mode only) */}
             {activeTab !== 'parent' && activeChildren.length > 0 && sessionMode === 'parent' && (
-              <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   {activeChildren.map((ch) => {
-                    const swatch = AVATAR_SWATCHES[ch.avatarColor] || AVATAR_SWATCHES.emerald;
                     const active = activeChild?.id === ch.id;
                     return (
                       <button
                         key={ch.id}
                         type="button"
                         onClick={() => handleRequestChildSwitch(ch.id)}
-                        className={`inline-flex items-center gap-2 pl-2 pr-3.5 py-1.5 rounded-full border text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`inline-flex items-center gap-2 min-h-[44px] px-3 rounded-xl border text-sm whitespace-nowrap shrink-0 cursor-pointer ${
                           active
-                            ? 'bg-white border-[#1F2320]/30 text-[#1F2320] font-semibold'
-                            : 'bg-transparent border-transparent text-[#5B615C] hover:bg-[#F3F1EC]'
+                            ? 'bg-white border-[#0F5E59] text-[#0F5E59] font-semibold'
+                            : 'bg-white border-[#E5E1D8] text-[#5B615C] hover:text-[#1F2320]'
                         }`}
                       >
-                        <span
-                          className={`w-6 h-6 rounded-full ${swatch.bg} ${swatch.text} text-xs font-semibold flex items-center justify-center`}
-                        >
-                          {ch.name.charAt(0).toUpperCase()}
-                        </span>
                         <span>{ch.name}</span>
                       </button>
                     );
                   })}
                 </div>
-                <p className="text-xs text-[#7A807A]">{family.name}</p>
+                <p className="text-xs text-[#5B615C]">{family.name}</p>
               </div>
             )}
 
             {/* No children empty state for kid views */}
             {activeTab !== 'parent' && !activeChild ? (
-              <section className="bg-white border border-[#E5E1D8] rounded-2xl p-10 text-center max-w-lg mx-auto">
+              <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6 text-center max-w-lg mx-auto">
                 <h1 className="font-display text-2xl font-semibold mb-2">
                   Welcome to {family.name}
                 </h1>
                 <p className="text-sm text-[#5B615C] mb-6">
-                  Add your first child in the Parent Desk to begin tracking Gummy Coins, Star Savings, Gummy Shop rewards, and Hero Score.
+                  Add your first child in Family settings to begin tracking Gummy Coins, Star Savings, Gummy Shop rewards, and Hero Score.
                 </p>
                 {sessionMode === 'parent' && (
                   <button
                     type="button"
-                    onClick={() => handleNavClick('parent')}
-                    className="px-5 py-2.5 rounded-lg bg-[#1B6F50] text-white text-sm font-semibold hover:bg-[#13523B] cursor-pointer"
+                    onClick={() => {
+                      setActiveTab('parent');
+                      setParentSection('family');
+                    }}
+                    className="min-h-[44px] px-5 rounded-xl bg-[#0F5E59] text-white text-sm font-semibold hover:bg-[#0A433F] cursor-pointer"
                   >
-                    Open Parent Desk
+                    Open Family settings
                   </button>
                 )}
               </section>
@@ -886,6 +944,7 @@ export default function App() {
                     familyId={family.id}
                     currencyName={family.currencyName}
                     heroShopDiscounts={family.heroShopDiscounts}
+                    weeklyAdventureOffer={family.weeklyAdventureOffer || null}
                     child={activeChild}
                     jobs={data.jobs}
                     bills={data.bills}
@@ -900,7 +959,7 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'banker' && activeChild && (
+                {(activeTab === 'jobs' || activeTab === 'banker') && activeChild && (
                   <BankerHub
                     familyId={family.id}
                     ownerId={user.uid}
@@ -915,6 +974,7 @@ export default function App() {
                     hasOlderTransactions={hasOlderTransactions}
                     loadingOlderTransactions={loadingOlderTx}
                     onLoadOlderTransactions={handleLoadOlderTransactions}
+                    defaultSection={activeTab === 'jobs' ? 'jobs' : 'savings'}
                     readOnlyPreview={sessionMode === 'parent'}
                     onNotice={setNotice}
                   />
@@ -957,6 +1017,8 @@ export default function App() {
                     ownerId={user.uid}
                     activeParentId={activeParentId}
                     activeParentName={activeParentName || family.parentDisplayName}
+                    section={parentSection}
+                    onSectionChange={setParentSection}
                     childrenList={data.children}
                     pinCredentials={data.pinCredentials}
                     transactions={mergedTransactions}
@@ -990,10 +1052,29 @@ export default function App() {
         )}
       </main>
 
-      <footer className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 border-t border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-xs text-[#7A807A]">
+      <footer className={`max-w-5xl w-full mx-auto px-4 py-6 border-t border-[#E5E1D8] flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B716B] ${showNavigation ? 'mb-16' : ''}`}>
         <span>The Bank of Gummy · {family.name}</span>
         <span>A little bank that teaches big lessons.</span>
       </footer>
+
+      {showNavigation && sessionMode === 'parent' && activeTab === 'parent' && (
+        <BottomNavBar
+          items={parentNavItems}
+          onSelect={(sec) => {
+            setActiveTab('parent');
+            setParentSection(sec);
+          }}
+          ariaLabel="Parent navigation"
+        />
+      )}
+
+      {showNavigation && (sessionMode === 'child' || activeTab !== 'parent') && (
+        <BottomNavBar
+          items={childNavItems}
+          onSelect={handleNavClick}
+          ariaLabel="Child navigation"
+        />
+      )}
     </div>
   );
 }

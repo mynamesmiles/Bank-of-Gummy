@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ASSETS } from '../lib/assets';
 import { claimStarSaving, createStarSaving, submitJobOccurrence } from '../lib/bankService';
 import { daysUntil, formatShortDate } from '../lib/dates';
@@ -29,6 +29,8 @@ import {
 import { SafeImage } from './SafeImage';
 import { TransactionLedger } from './TransactionLedger';
 
+export type BankerSection = 'jobs' | 'savings' | 'bills' | 'history';
+
 interface BankerHubProps {
   familyId: string;
   ownerId: string;
@@ -43,11 +45,10 @@ interface BankerHubProps {
   hasOlderTransactions?: boolean;
   loadingOlderTransactions?: boolean;
   onLoadOlderTransactions?: () => Promise<void>;
+  defaultSection?: BankerSection;
   readOnlyPreview?: boolean;
   onNotice: (msg: string) => void;
 }
-
-type BankerSection = 'jobs' | 'savings' | 'bills' | 'history';
 
 export const BankerHub: React.FC<BankerHubProps> = ({
   familyId,
@@ -63,10 +64,14 @@ export const BankerHub: React.FC<BankerHubProps> = ({
   hasOlderTransactions = false,
   loadingOlderTransactions = false,
   onLoadOlderTransactions,
+  defaultSection = 'jobs',
   readOnlyPreview = false,
   onNotice,
 }) => {
-  const [section, setSection] = useState<BankerSection>('jobs');
+  const [section, setSection] = useState<BankerSection>(defaultSection);
+  useEffect(() => {
+    setSection(defaultSection);
+  }, [defaultSection]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 

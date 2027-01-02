@@ -594,4 +594,6 @@ export interface BackupVerificationResult {
   verified: boolean;
 }
 
-export type ActiveTab = 'home' | 'banker' | 'shopkeeper' | 'judge' | 'parent';
+export type ActiveTab = 'home' | 'jobs' | 'banker' | 'shopkeeper' | 'judge' | 'parent';
+export type ParentSection = 'decisions' | 'ledger' | 'jobs' | 'shop' | 'goodness' | 'family';
+
