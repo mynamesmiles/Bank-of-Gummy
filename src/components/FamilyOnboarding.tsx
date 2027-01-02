@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { createFamily, createSampleFamily } from '../lib/bankService';
 import { ASSETS } from '../lib/assets';
+import { COMMON_TIMEZONES, detectDefaultTimezone } from '../lib/devicePrefs';
+import { isValidPinFormat, MIN_PIN_LENGTH, sanitizePinInput } from '../lib/pinCrypto';
 import { SafeImage } from './SafeImage';
 
 interface OnboardingProps {
@@ -14,12 +16,27 @@ export const FamilyOnboarding: React.FC<OnboardingProps> = ({
   defaultParentName,
   onSignOut,
 }) => {
+  const defaultTz = detectDefaultTimezone();
+  const timezoneChoices = Array.from(new Set([defaultTz, ...COMMON_TIMEZONES]));
+
   const [familyName, setFamilyName] = useState('');
   const [parentName, setParentName] = useState(defaultParentName || 'Parent');
   const [currencyName, setCurrencyName] = useState('Gummy Coins');
+  const [timezone, setTimezone] = useState(defaultTz);
   const [parentPin, setParentPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const validatePin = (): string | null => {
+    if (!isValidPinFormat(parentPin)) {
+      return `Please choose a Parent PIN of at least ${MIN_PIN_LENGTH} digits (numbers only).`;
+    }
+    if (parentPin !== confirmPin) {
+      return 'The two Parent PIN entries do not match.';
+    }
+    return null;
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,14 +44,15 @@ export const FamilyOnboarding: React.FC<OnboardingProps> = ({
       setError('Please enter a name for your family.');
       return;
     }
-    if (parentPin.trim() && !/^[0-9]{4,6}$/.test(parentPin.trim())) {
-      setError('Parent PIN should be 4 to 6 digits, or left blank.');
+    const pinErr = validatePin();
+    if (pinErr) {
+      setError(pinErr);
       return;
     }
     setBusy(true);
     setError(null);
     try {
-      await createFamily(uid, familyName, parentName, currencyName, parentPin);
+      await createFamily(uid, familyName, parentName, currencyName, parentPin, timezone);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create your family bank.');
       setBusy(false);
@@ -42,10 +60,15 @@ export const FamilyOnboarding: React.FC<OnboardingProps> = ({
   };
 
   const handleSample = async () => {
+    const pinErr = validatePin();
+    if (pinErr) {
+      setError(`Set and confirm your ${MIN_PIN_LENGTH}+ digit Parent PIN on the right before starting the sample family.`);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await createSampleFamily(uid, parentName || 'Parent');
+      await createSampleFamily(uid, parentName || 'Parent', parentPin, timezone);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create sample family.');
       setBusy(false);
@@ -79,7 +102,7 @@ export const FamilyOnboarding: React.FC<OnboardingProps> = ({
           </div>
           <h1 className="font-display text-3xl font-semibold mb-3">Open your family branch</h1>
           <p className="text-sm text-[#5B615C] leading-relaxed mb-6">
-            Start with a clean blank slate for your own children, or explore immediately using a small starter family with Maya and Leo.
+            Start with a clean blank slate for your own children, or explore immediately using a small starter family with Maya and Leo. Your Parent PIN is stored only as a salted hash.
           </p>
           <button
             type="button"
@@ -98,7 +121,7 @@ export const FamilyOnboarding: React.FC<OnboardingProps> = ({
           <div>
             <h2 className="font-display text-2xl font-semibold mb-1">Create your family</h2>
             <p className="text-sm text-[#5B615C]">
-              You can add children, adjust allowances, and change these settings anytime.
+              You can add children, set child PINs, adjust allowances, and change these settings anytime.
             </p>
           </div>
 
@@ -140,20 +163,55 @@ export const FamilyOnboarding: React.FC<OnboardingProps> = ({
               />
             </label>
             <label className="block">
+              <span className="block text-xs font-medium text-[#5B615C] mb-1.5">Family timezone</span>
+              <select
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-lg border border-[#D4CEC2] bg-white text-sm text-[#1F2320] focus:outline-none focus:ring-2 focus:ring-[#1B6F50]/30 focus:border-[#1B6F50]"
+              >
+                {timezoneChoices.map((tz) => (
+                  <option key={tz} value={tz}>
+                    {tz}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="grid sm:grid-cols-2 gap-4 pt-1 border-t border-[#E5E1D8]">
+            <label className="block">
               <span className="block text-xs font-medium text-[#5B615C] mb-1.5">
-                Parent view PIN (optional)
+                Parent PIN (6–12 digits, required)
               </span>
               <input
                 type="password"
                 inputMode="numeric"
-                maxLength={6}
+                autoComplete="new-password"
                 value={parentPin}
-                onChange={(e) => setParentPin(e.target.value.replace(/\D/g, ''))}
-                placeholder="4 to 6 digits"
-                className="w-full px-3.5 py-2.5 rounded-lg border border-[#D4CEC2] bg-white text-sm text-[#1F2320] focus:outline-none focus:ring-2 focus:ring-[#1B6F50]/30 focus:border-[#1B6F50]"
+                onChange={(e) => setParentPin(sanitizePinInput(e.target.value))}
+                placeholder="At least 6 digits"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-[#D4CEC2] bg-white text-sm font-mono tracking-widest text-[#1F2320] focus:outline-none focus:ring-2 focus:ring-[#1B6F50]/30 focus:border-[#1B6F50]"
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs font-medium text-[#5B615C] mb-1.5">
+                Confirm Parent PIN
+              </span>
+              <input
+                type="password"
+                inputMode="numeric"
+                autoComplete="new-password"
+                value={confirmPin}
+                onChange={(e) => setConfirmPin(sanitizePinInput(e.target.value))}
+                placeholder="Repeat PIN"
+                className="w-full px-3.5 py-2.5 rounded-lg border border-[#D4CEC2] bg-white text-sm font-mono tracking-widest text-[#1F2320] focus:outline-none focus:ring-2 focus:ring-[#1B6F50]/30 focus:border-[#1B6F50]"
               />
             </label>
           </div>
+
+          <p className="text-xs text-[#7A807A]">
+            Used on shared family devices to enter Parent Mode. It is a household safeguard stored as a salted hash, not a separate Google account.
+          </p>
 
           {error && (
             <p className="text-sm text-[#B8424D]" role="alert">

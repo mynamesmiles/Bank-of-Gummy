@@ -2,17 +2,22 @@ import React, { useMemo, useState } from 'react';
 import { Heart, Target } from 'lucide-react';
 import { ASSETS } from '../lib/assets';
 import {
-  cancelShopRequest,
   createShopRequest,
   toggleAdventureFavorite,
   updateChildGoal,
 } from '../lib/bankService';
 import { formatShortDate } from '../lib/dates';
-import { applyShopDiscount, getGoodnessBenefits } from '../lib/goodness';
+import {
+  isChildEligibleForShopItem,
+  isSafeImageUrl,
+  isShopItemInStock,
+  MODERN_SHOP_CATEGORIES,
+  normalizeShopCategory,
+} from '../lib/stage4to7Logic';
 import {
   Adventure,
   ChildProfile,
-  ShopCategory,
+  ModernShopCategory,
   ShopItem,
   ShopRequest,
 } from '../types';
@@ -26,12 +31,11 @@ interface ShopkeeperHubProps {
   shopItems: ShopItem[];
   shopRequests: ShopRequest[];
   adventures: Adventure[];
+  readOnlyPreview?: boolean;
   onNotice: (msg: string) => void;
 }
 
 type ShopSection = 'shop' | 'wishes' | 'adventures';
-
-const CATEGORIES: ShopCategory[] = ['Toy', 'Treat', 'Experience', 'Family Time'];
 
 export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
   familyId,
@@ -41,27 +45,29 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
   shopItems,
   shopRequests,
   adventures,
+  readOnlyPreview = false,
   onNotice,
 }) => {
   const [section, setSection] = useState<ShopSection>('shop');
-  const [categoryFilter, setCategoryFilter] = useState<'All' | ShopCategory>('All');
+  const [categoryFilter, setCategoryFilter] = useState<'All' | ModernShopCategory>('All');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Custom wish form
   const [wishTitle, setWishTitle] = useState('');
-  const [wishCategory, setWishCategory] = useState<ShopCategory>('Experience');
+  const [wishCategory, setWishCategory] = useState<ModernShopCategory>('Big Adventures');
   const [wishNote, setWishNote] = useState('');
   const [wishEstimate, setWishEstimate] = useState('');
 
-  const goodness = getGoodnessBenefits(child.goodnessScore);
   const activeItems = useMemo(
     () =>
       shopItems.filter(
         (item) =>
-          item.active && (categoryFilter === 'All' || item.category === categoryFilter)
+          item.active &&
+          isChildEligibleForShopItem(item, child.id) &&
+          (categoryFilter === 'All' || normalizeShopCategory(item.category) === categoryFilter)
       ),
-    [shopItems, categoryFilter]
+    [shopItems, child.id, categoryFilter]
   );
   const childRequests = useMemo(
     () => shopRequests.filter((r) => r.childId === child.id),
@@ -69,17 +75,22 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
   );
 
   const handleRequestItem = async (item: ShopItem) => {
+    if (readOnlyPreview) return;
     setBusyId(item.id);
     setError(null);
     try {
-      await createShopRequest(familyId, ownerId, child, {
+      const res = await createShopRequest(familyId, ownerId, child, {
         shopItemId: item.id,
         title: item.title,
         category: item.category,
-        basePriceCoins: item.basePriceCoins,
+        basePriceCoins: item.isFree ? 0 : item.basePriceCoins,
         wishNote: '',
       });
-      onNotice(`Requested "${item.title}" from the Gummy Shopkeeper.`);
+      onNotice(
+        res.deductedCoins > 0
+          ? `Requested "${item.title}". ${res.deductedCoins} ${currencyName} were deducted (refunded in full if declined or cancelled).`
+          : `Requested "${item.title}" from the Gummy Shopkeeper.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not send request.');
     } finally {
@@ -88,10 +99,11 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
   };
 
   const handleSetGoal = async (item: ShopItem) => {
-    const { finalPrice } = applyShopDiscount(item.basePriceCoins, child.goodnessScore);
+    if (readOnlyPreview) return;
+    const price = item.isFree ? 0 : item.basePriceCoins;
     setBusyId(`goal-${item.id}`);
     try {
-      await updateChildGoal(familyId, child.id, item.title, finalPrice, item.id);
+      await updateChildGoal(familyId, child.id, item.title, price, item.id);
       onNotice(`Set "${item.title}" as your savings goal.`);
     } finally {
       setBusyId(null);
@@ -100,7 +112,7 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
 
   const handleSubmitWish = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!wishTitle.trim()) return;
+    if (readOnlyPreview || !wishTitle.trim()) return;
     setBusyId('new-wish');
     setError(null);
     try {
@@ -114,7 +126,7 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
       setWishTitle('');
       setWishNote('');
       setWishEstimate('');
-      onNotice('Your wish has been shared with the Gummy Shopkeeper!');
+      onNotice('Your wish has been shared with the Gummy Shopkeeper! No Coins deducted yet.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not submit wish.');
     } finally {
@@ -140,17 +152,21 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
             The Gummy Shopkeeper
           </h1>
           <p className="text-sm text-[#5B615C] max-w-xl">
-            Browse rewards to save towards, pitch your own wishes, or pick a free Gummy Adventure for the family this week.
+            Browse optional rewards to save towards, pitch your own wishes, or vote on free Gummy Adventures for the family.
           </p>
         </div>
         <div className="sm:text-right shrink-0">
-          <p className="text-xs text-[#7A807A]">Goodness discount</p>
+          <p className="text-xs text-[#7A807A]">Available to spend</p>
           <p className="font-display text-3xl font-semibold text-[#B8424D] tabular-nums">
-            {goodness.shopDiscountPercent}%
+            {child.coinBalance}
           </p>
-          <p className="text-xs text-[#5B615C]">{goodness.tierName}</p>
+          <p className="text-xs text-[#5B615C]">{currencyName}</p>
         </div>
       </section>
+
+      <p className="text-xs text-[#5B615C] bg-[#F3F1EC] border border-[#E5E1D8] rounded-xl px-4 py-2.5">
+        Hugs, attention, reassurance, and everyday family time never cost Coins — the Gummy Shop is only for extra optional rewards.
+      </p>
 
       {/* Segmented Navigation */}
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -179,7 +195,7 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
 
         {section === 'shop' && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {(['All', ...CATEGORIES] as ('All' | ShopCategory)[]).map((cat) => (
+            {(['All', ...MODERN_SHOP_CATEGORIES] as ('All' | ModernShopCategory)[]).map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -205,34 +221,58 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
 
       {/* Shop Catalogue */}
       {section === 'shop' && (
-        <section>
+        <section className="space-y-4">
+          <p className="text-xs text-[#7A807A]">
+            When you request a paid reward, the full Coin price is deducted straight away. If a parent declines or cancels the request, the full amount is refunded automatically.
+          </p>
           {activeItems.length === 0 ? (
             <div className="bg-white border border-[#E5E1D8] rounded-2xl p-8 text-center">
               <p className="text-sm text-[#5B615C]">
-                No rewards in this aisle yet. Parents can stock the Gummy Shop from the Parents tab.
+                No rewards in this aisle yet. Parents can stock the Gummy Shop from the Parent Desk.
               </p>
             </div>
           ) : (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {activeItems.map((item) => {
-                const { finalPrice, savedCoins } = applyShopDiscount(
-                  item.basePriceCoins,
-                  child.goodnessScore
-                );
-                const canAfford = child.coinBalance >= finalPrice;
+                const isFree = Boolean(item.isFree) || item.basePriceCoins === 0;
+                const price = isFree ? 0 : item.basePriceCoins;
+                const canAfford = child.coinBalance >= price;
+                const inStock = isShopItemInStock(item);
                 const isGoal = child.goalShopItemId === item.id;
+                const hasLimit = item.quantityLimit !== null && item.quantityLimit !== undefined;
+                const remaining = item.quantityRemaining ?? item.quantityLimit ?? 0;
+                const showImage = Boolean(item.imageUrl && isSafeImageUrl(item.imageUrl));
                 return (
                   <article
                     key={item.id}
-                    className="bg-white border border-[#E5E1D8] rounded-2xl p-6 flex flex-col justify-between"
+                    className="bg-white border border-[#E5E1D8] rounded-2xl p-6 flex flex-col justify-between gap-4"
                   >
-                    <div>
-                      <p className="text-xs text-[#B8424D] font-medium mb-1">{item.category}</p>
-                      <h3 className="font-display text-xl font-semibold text-[#1F2320] mb-1.5">
+                    <div className="space-y-2">
+                      {showImage && (
+                        <div className="w-full h-36 rounded-xl overflow-hidden border border-[#E5E1D8] bg-[#F9F8F5] mb-3">
+                          <SafeImage
+                            src={item.imageUrl!}
+                            alt={item.title}
+                            fallbackTitle={item.title}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      )}
+                      <div className="flex items-baseline justify-between gap-2">
+                        <p className="text-xs text-[#B8424D] font-medium">
+                          {normalizeShopCategory(item.category)}
+                        </p>
+                        {hasLimit && (
+                          <span className="text-[11px] text-[#7A807A] tabular-nums">
+                            {remaining > 0 ? `${remaining} left` : 'Out of stock'}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-display text-xl font-semibold text-[#1F2320]">
                         {item.title}
                       </h3>
                       {item.description && (
-                        <p className="text-sm text-[#5B615C] leading-relaxed mb-5">
+                        <p className="text-sm text-[#5B615C] leading-relaxed">
                           {item.description}
                         </p>
                       )}
@@ -240,20 +280,21 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
 
                     <div className="pt-4 border-t border-[#E5E1D8] space-y-3">
                       <div className="flex items-baseline justify-between gap-2 tabular-nums">
-                        <div className="flex items-baseline gap-2">
-                          <span className="font-mono text-xl font-semibold text-[#1F2320]">
-                            {finalPrice}
+                        {isFree ? (
+                          <span className="font-mono text-lg font-semibold text-[#1B6F50]">
+                            Free
                           </span>
-                          <span className="text-xs text-[#5B615C]">{currencyName}</span>
-                          {savedCoins > 0 && (
-                            <span className="font-mono text-xs text-[#7A807A] line-through">
-                              {item.basePriceCoins}
+                        ) : (
+                          <div className="flex items-baseline gap-2">
+                            <span className="font-mono text-xl font-semibold text-[#1F2320]">
+                              {price}
                             </span>
-                          )}
-                        </div>
-                        {savedCoins > 0 && (
-                          <span className="text-[11px] font-medium text-[#9F6313]">
-                            Save {savedCoins}
+                            <span className="text-xs text-[#5B615C]">{currencyName}</span>
+                          </div>
+                        )}
+                        {!isFree && !canAfford && (
+                          <span className="text-[11px] text-[#7A807A]">
+                            Need {price - child.coinBalance} more
                           </span>
                         )}
                       </div>
@@ -261,30 +302,36 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          disabled={busyId === item.id}
+                          disabled={readOnlyPreview || busyId === item.id || !inStock || (!isFree && !canAfford)}
                           onClick={() => handleRequestItem(item)}
-                          className="flex-1 px-3 py-2 rounded-lg bg-[#B8424D] text-white text-xs font-semibold hover:bg-[#93303A] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                          className="flex-1 px-3 py-2 rounded-lg bg-[#B8424D] text-white text-xs font-semibold hover:bg-[#93303A] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                         >
                           {busyId === item.id
                             ? 'Sending...'
+                            : !inStock
+                            ? 'Out of stock'
+                            : isFree
+                            ? 'Request (Free)'
                             : canAfford
-                            ? 'Request reward'
-                            : 'Put on wish list'}
+                            ? `Request (${price})`
+                            : 'Not enough Coins'}
                         </button>
-                        <button
-                          type="button"
-                          disabled={busyId === `goal-${item.id}`}
-                          onClick={() => handleSetGoal(item)}
-                          title="Set as savings goal"
-                          className={`px-3 py-2 rounded-lg border text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                            isGoal
-                              ? 'border-[#1B6F50] text-[#1B6F50] bg-[#E7F3EE]/60'
-                              : 'border-[#E5E1D8] text-[#5B615C] hover:border-[#D4CEC2]'
-                          }`}
-                        >
-                          <Target className="w-3.5 h-3.5" aria-hidden="true" />
-                          {isGoal ? 'Goal' : 'Save for'}
-                        </button>
+                        {!isFree && (
+                          <button
+                            type="button"
+                            disabled={readOnlyPreview || busyId === `goal-${item.id}`}
+                            onClick={() => handleSetGoal(item)}
+                            title="Set as savings goal"
+                            className={`px-3 py-2 rounded-lg border text-xs font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                              isGoal
+                                ? 'border-[#1B6F50] text-[#1B6F50] bg-[#E7F3EE]/60'
+                                : 'border-[#E5E1D8] text-[#5B615C] hover:border-[#D4CEC2]'
+                            }`}
+                          >
+                            <Target className="w-3.5 h-3.5" aria-hidden="true" />
+                            {isGoal ? 'Goal' : 'Save for'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -307,7 +354,7 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                 Pitch a wish
               </h2>
               <p className="text-xs text-[#5B615C]">
-                Ask for a toy, treat, outing, or special family time. Parents can set a fair Coin price.
+                Suggest a treat, toy, outing, or special dream reward. Custom wishes do not deduct Coins until a parent approves a price.
               </p>
             </div>
             <label className="block">
@@ -316,21 +363,23 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                 type="text"
                 maxLength={80}
                 required
+                disabled={readOnlyPreview}
                 value={wishTitle}
                 onChange={(e) => setWishTitle(e.target.value)}
                 placeholder="e.g. Saturday pancake breakfast"
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm focus:outline-none focus:border-[#B8424D]"
+                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm focus:outline-none focus:border-[#B8424D] disabled:bg-[#F3F1EC]"
               />
             </label>
             <div className="grid sm:grid-cols-2 gap-3">
               <label className="block">
-                <span className="block text-xs font-medium text-[#5B615C] mb-1">Kind</span>
+                <span className="block text-xs font-medium text-[#5B615C] mb-1">Category</span>
                 <select
+                  disabled={readOnlyPreview}
                   value={wishCategory}
-                  onChange={(e) => setWishCategory(e.target.value as ShopCategory)}
-                  className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white focus:outline-none focus:border-[#B8424D]"
+                  onChange={(e) => setWishCategory(e.target.value as ModernShopCategory)}
+                  className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white focus:outline-none focus:border-[#B8424D] disabled:bg-[#F3F1EC]"
                 >
-                  {CATEGORIES.map((c) => (
+                  {MODERN_SHOP_CATEGORIES.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
@@ -345,10 +394,11 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                   type="number"
                   min={0}
                   max={100000}
+                  disabled={readOnlyPreview}
                   value={wishEstimate}
                   onChange={(e) => setWishEstimate(e.target.value)}
                   placeholder="Let parent set"
-                  className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm tabular-nums focus:outline-none focus:border-[#B8424D]"
+                  className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm tabular-nums focus:outline-none focus:border-[#B8424D] disabled:bg-[#F3F1EC]"
                 />
               </label>
             </div>
@@ -357,16 +407,17 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
               <textarea
                 rows={3}
                 maxLength={220}
+                disabled={readOnlyPreview}
                 value={wishNote}
                 onChange={(e) => setWishNote(e.target.value)}
                 placeholder="Tell the Shopkeeper a little about it..."
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm focus:outline-none focus:border-[#B8424D]"
+                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm focus:outline-none focus:border-[#B8424D] disabled:bg-[#F3F1EC]"
               />
             </label>
             <button
               type="submit"
-              disabled={busyId === 'new-wish'}
-              className="w-full px-4 py-2.5 rounded-lg bg-[#B8424D] text-white text-sm font-semibold hover:bg-[#93303A] transition-colors cursor-pointer"
+              disabled={readOnlyPreview || busyId === 'new-wish'}
+              className="w-full px-4 py-2.5 rounded-lg bg-[#B8424D] text-white text-sm font-semibold hover:bg-[#93303A] transition-colors cursor-pointer disabled:opacity-50"
             >
               {busyId === 'new-wish' ? 'Sending...' : 'Send wish'}
             </button>
@@ -383,46 +434,56 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
             ) : (
               <ul className="divide-y divide-[#E5E1D8]">
                 {childRequests.map((req) => (
-                  <li key={req.id} className="py-4 flex flex-wrap items-start justify-between gap-4">
-                    <div className="min-w-0">
+                  <li key={req.id} className="py-4 space-y-1.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <p className="text-sm font-semibold text-[#1F2320]">{req.title}</p>
-                      <p className="text-xs text-[#5B615C] mt-0.5 tabular-nums">
-                        {req.category}
-                        <span aria-hidden="true"> · </span>
-                        {req.quotedPriceCoins > 0 ? `${req.quotedPriceCoins} coins` : 'Price pending'}
-                        {req.discountPercent > 0 ? ` (${req.discountPercent}% off)` : ''}
-                        <span aria-hidden="true"> · </span>
-                        <span
-                          className={
-                            req.status === 'approved'
-                              ? 'text-[#1B6F50]'
-                              : req.status === 'declined'
-                              ? 'text-[#B8424D]'
-                              : 'text-[#9F6313]'
-                          }
-                        >
-                          {req.status === 'pending'
-                            ? 'Waiting for parent'
-                            : req.status === 'approved'
-                            ? 'Approved'
-                            : 'Not this time'}
-                        </span>
-                      </p>
-                      {req.wishNote && <p className="text-xs text-[#7A807A] mt-1">{req.wishNote}</p>}
-                      {req.decisionNote && (
-                        <p className="text-xs text-[#1F2320] mt-1">
-                          Parent note: {req.decisionNote}
-                        </p>
-                      )}
-                    </div>
-                    {req.status === 'pending' && (
-                      <button
-                        type="button"
-                        onClick={() => cancelShopRequest(familyId, req.id)}
-                        className="text-xs text-[#7A807A] hover:text-[#B8424D] underline underline-offset-2 cursor-pointer"
+                      <span
+                        className={`text-xs font-medium ${
+                          req.status === 'approved'
+                            ? 'text-[#1B6F50]'
+                            : req.status === 'declined' || req.status === 'cancelled'
+                            ? 'text-[#B8424D]'
+                            : 'text-[#9F6313]'
+                        }`}
                       >
-                        Cancel
-                      </button>
+                        {req.status === 'pending'
+                          ? 'Waiting for parent'
+                          : req.status === 'approved'
+                          ? 'Approved'
+                          : req.status === 'cancelled'
+                          ? 'Cancelled'
+                          : 'Declined'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#5B615C] tabular-nums">
+                      {normalizeShopCategory(req.category)}
+                      <span aria-hidden="true"> · </span>
+                      {req.quotedPriceCoins > 0 ? `${req.quotedPriceCoins} ${currencyName}` : 'Free / price pending'}
+                      {req.deductedCoins && req.deductedCoins > 0
+                        ? req.refundTxId
+                          ? ` · Refunded +${req.deductedCoins} ${currencyName}`
+                          : ` · ${req.deductedCoins} ${currencyName} held`
+                        : ''}
+                    </p>
+                    {req.wishNote && <p className="text-xs text-[#7A807A]">{req.wishNote}</p>}
+                    {req.decisionNote && (
+                      <p className="text-xs text-[#1F2320]">
+                        Parent note: {req.decisionNote}
+                      </p>
+                    )}
+                    {req.alternativeTitle && (
+                      <div className="mt-1.5 px-3 py-2 rounded-lg bg-[#F9F8F5] border border-[#E5E1D8] text-xs text-[#1F2320]">
+                        <span className="font-semibold">Parent alternative:</span> {req.alternativeTitle}
+                        {typeof req.alternativePriceCoins === 'number' && req.alternativePriceCoins >= 0
+                          ? ` (${req.alternativePriceCoins} ${currencyName})`
+                          : ''}
+                        {req.alternativeNote ? ` — ${req.alternativeNote}` : ''}
+                      </div>
+                    )}
+                    {req.status === 'pending' && (
+                      <p className="text-[11px] text-[#7A807A]">
+                        Need to cancel? Ask a parent in Parent Mode to cancel and refund it.
+                      </p>
                     )}
                   </li>
                 ))}
@@ -445,7 +506,7 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
           </div>
           {adventures.length === 0 ? (
             <p className="text-sm text-[#5B615C] py-6">
-              No Gummy Adventures planned yet. Parents can add free family ideas in the Parents tab.
+              No Gummy Adventures planned yet. Parents can add free family ideas in the Parent Desk.
             </p>
           ) : (
             <ul className="divide-y divide-[#E5E1D8]">
@@ -471,8 +532,9 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                     </div>
                     <button
                       type="button"
+                      disabled={readOnlyPreview}
                       onClick={() => toggleAdventureFavorite(familyId, adv, child.id)}
-                      className={`px-3.5 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`px-3.5 py-2 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                         fav
                           ? 'border-[#B8424D] bg-[#FCECEE] text-[#B8424D]'
                           : 'border-[#E5E1D8] text-[#5B615C] hover:border-[#D4CEC2]'
@@ -495,3 +557,4 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
     </div>
   );
 };
+

@@ -36,6 +36,16 @@ service cloud.firestore {
       return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
     }
 
+    function isValidOptionalDateStr(d) {
+      return d is string && d.size() <= 10 && d.matches('^$|^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidWeekdayList(arr) {
+      return arr is list
+        && arr.size() <= 7
+        && (arr.size() == 0 || (arr[0] is int && arr[0] >= 0 && arr[0] <= 6));
+    }
+
     function isValidIntRange(v, minVal, maxVal) {
       return v is int && v >= minVal && v <= maxVal;
     }
@@ -59,15 +69,52 @@ service cloud.firestore {
     }
 
     // --- Entity Validation Blueprints (exact sync with firebase-blueprint.json) ---
-    function isValidFamily(data) {
-      return data.keys().hasAll(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'parentPin', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'parentPin', 'createdAt', 'updatedAt'])
+    function isValidFamilyCreate(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'timezone', 'schemaVersion', 'inactivityTimeoutMinutes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'timezone', 'schemaVersion', 'inactivityTimeoutMinutes', 'createdAt', 'updatedAt'])
         && isOwnerField(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.parentDisplayName is string && data.parentDisplayName.size() >= 1 && data.parentDisplayName.size() <= 60
         && data.currencyName is string && data.currencyName.size() >= 1 && data.currencyName.size() <= 24
-        && data.parentPin is string && data.parentPin.size() <= 6 && data.parentPin.matches('^$|^[0-9]{4,6}$')
+        && data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64
+        && data.schemaVersion is int && data.schemaVersion == 2
+        && isValidIntRange(data.inactivityTimeoutMinutes, 1, 120)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFamilyUpdate(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'parentDisplayName', 'currencyName', 'parentPin', 'timezone',
+          'schemaVersion', 'inactivityTimeoutMinutes', 'parents', 'starSavingOptions',
+          'createdAt', 'updatedAt'
+        ])
+        && isOwnerField(data)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.parentDisplayName is string && data.parentDisplayName.size() >= 1 && data.parentDisplayName.size() <= 60
+        && data.currencyName is string && data.currencyName.size() >= 1 && data.currencyName.size() <= 24
+        && (!('parentPin' in data) || (data.parentPin is string && data.parentPin.size() <= 6))
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64))
+        && (!('schemaVersion' in data) || isValidIntRange(data.schemaVersion, 1, 10))
+        && (!('inactivityTimeoutMinutes' in data) || isValidIntRange(data.inactivityTimeoutMinutes, 1, 120))
+        && (!('parents' in data) || (data.parents is list && data.parents.size() <= 10))
+        && (!('starSavingOptions' in data) || (data.starSavingOptions is list && data.starSavingOptions.size() <= 12))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPinCredential(data) {
+      return data.keys().hasAll(['ownerId', 'subjectType', 'subjectId', 'pinHash', 'pinSalt', 'iterations', 'failedAttempts', 'lockedUntil', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'subjectType', 'subjectId', 'pinHash', 'pinSalt', 'iterations', 'failedAttempts', 'lockedUntil', 'updatedAt'])
+        && isOwnerField(data)
+        && data.subjectType in ['parent', 'child']
+        && isValidId(data.subjectId)
+        && data.pinHash is string && data.pinHash.size() >= 32 && data.pinHash.size() <= 128
+        && data.pinSalt is string && data.pinSalt.size() >= 16 && data.pinSalt.size() <= 64
+        && isValidIntRange(data.iterations, 100000, 1000000)
+        && isValidIntRange(data.failedAttempts, 0, 1000)
+        && (data.lockedUntil == null || data.lockedUntil is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -80,7 +127,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'name', 'avatarColor', 'age', 'coinBalance', 'goodnessScore',
           'allowanceAmount', 'allowanceDay', 'nextAllowanceDate',
-          'goalTitle', 'goalTargetCoins', 'goalShopItemId', 'createdAt', 'updatedAt'
+          'goalTitle', 'goalTargetCoins', 'goalShopItemId', 'status', 'lastLedgerSeq',
+          'allowances', 'createdAt', 'updatedAt'
         ])
         && isOwnerField(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
@@ -94,48 +142,105 @@ service cloud.firestore {
         && data.goalTitle is string && data.goalTitle.size() <= 80
         && isValidIntRange(data.goalTargetCoins, 0, 1000000)
         && isValidOptionalId(data.goalShopItemId)
+        && (!('status' in data) || data.status in ['active', 'archived'])
+        && (!('lastLedgerSeq' in data) || isValidIntRange(data.lastLedgerSeq, 0, 100000000))
+        && (!('allowances' in data) || (data.allowances is list && data.allowances.size() <= 12))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidTransaction(data) {
       return data.keys().hasAll(['ownerId', 'childId', 'character', 'type', 'amountCoins', 'balanceAfter', 'title', 'note', 'createdAt'])
-        && data.keys().hasOnly(['ownerId', 'childId', 'character', 'type', 'amountCoins', 'balanceAfter', 'title', 'note', 'createdAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'character', 'type', 'amountCoins', 'balanceBefore', 'balanceAfter',
+          'title', 'note', 'authorizedBy', 'relatedEventId', 'scheduledDate',
+          'reversesTxId', 'creditsTxId', 'ledgerSeq', 'processedAtIso', 'createdAt'
+        ])
         && isOwnerField(data)
         && isValidId(data.childId)
         && data.character in ['banker', 'shopkeeper', 'judge']
-        && data.type in ['allowance', 'job', 'bill', 'savings_deposit', 'savings_maturity', 'shop_purchase', 'adjustment']
+        && data.type in [
+          'allowance', 'job', 'job_bonus', 'bill', 'savings_deposit',
+          'savings_maturity', 'shop_purchase', 'refund', 'fine',
+          'compensation', 'opening_balance', 'reversal', 'adjustment', 'credit'
+        ]
         && isValidIntRange(data.amountCoins, -1000000, 1000000)
+        && data.amountCoins != 0
         && isValidIntRange(data.balanceAfter, 0, 1000000)
+        && (!('balanceBefore' in data) || (
+          isValidIntRange(data.balanceBefore, 0, 1000000)
+          && data.balanceBefore + data.amountCoins == data.balanceAfter
+        ))
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && data.note is string && data.note.size() <= 200
+        && (!('authorizedBy' in data) || (data.authorizedBy is string && data.authorizedBy.size() <= 80))
+        && (!('relatedEventId' in data) || isValidId(data.relatedEventId))
+        && (!('scheduledDate' in data) || isValidDateStr(data.scheduledDate))
+        && (!('reversesTxId' in data) || isValidId(data.reversesTxId))
+        && (!('creditsTxId' in data) || isValidId(data.creditsTxId))
+        && (!('ledgerSeq' in data) || isValidIntRange(data.ledgerSeq, 1, 100000000))
+        && (!('processedAtIso' in data) || (data.processedAtIso is string && data.processedAtIso.size() <= 40))
         && data.createdAt is timestamp;
     }
 
     function isValidJob(data) {
       return data.keys().hasAll(['ownerId', 'childId', 'title', 'description', 'rewardCoins', 'dueDate', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'childId', 'title', 'description', 'rewardCoins', 'dueDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'title', 'description', 'rewardCoins', 'dueDate', 'status',
+          'seriesId', 'recurrenceType', 'recurrenceWeekdays', 'recurrenceDayOfMonth',
+          'occurrenceDate', 'seriesState', 'sweetBoostType', 'sweetBoostValue',
+          'submittedAtIso', 'approvedAtIso', 'approvedBy', 'approvedAmountCoins',
+          'paidTxId', 'rejectionReason', 'allowRetry', 'createdAt', 'updatedAt'
+        ])
         && isOwnerField(data)
         && isValidId(data.childId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && data.description is string && data.description.size() <= 240
         && isValidIntRange(data.rewardCoins, 0, 100000)
-        && isValidDateStr(data.dueDate)
-        && data.status in ['open', 'submitted', 'approved', 'returned']
+        && isValidOptionalDateStr(data.dueDate)
+        && data.status in ['open', 'submitted', 'approved', 'returned', 'rejected']
+        && (!('seriesId' in data) || isValidOptionalId(data.seriesId))
+        && (!('recurrenceType' in data) || data.recurrenceType in ['one_off', 'daily', 'weekdays', 'weekly', 'monthly'])
+        && (!('recurrenceWeekdays' in data) || isValidWeekdayList(data.recurrenceWeekdays))
+        && (!('recurrenceDayOfMonth' in data) || isValidIntRange(data.recurrenceDayOfMonth, 1, 31))
+        && (!('occurrenceDate' in data) || isValidOptionalDateStr(data.occurrenceDate))
+        && (!('seriesState' in data) || data.seriesState in ['active', 'paused', 'archived'])
+        && (!('sweetBoostType' in data) || data.sweetBoostType in ['none', 'double', 'fixed'])
+        && (!('sweetBoostValue' in data) || isValidIntRange(data.sweetBoostValue, 0, 100000))
+        && (!('submittedAtIso' in data) || (data.submittedAtIso is string && data.submittedAtIso.size() <= 40))
+        && (!('approvedAtIso' in data) || (data.approvedAtIso is string && data.approvedAtIso.size() <= 40))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 80))
+        && (!('approvedAmountCoins' in data) || isValidIntRange(data.approvedAmountCoins, 0, 1000000))
+        && (!('paidTxId' in data) || isValidOptionalId(data.paidTxId))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 200))
+        && (!('allowRetry' in data) || data.allowRetry is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidBill(data) {
       return data.keys().hasAll(['ownerId', 'childId', 'title', 'amountCoins', 'cadence', 'nextDueDate', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'childId', 'title', 'amountCoins', 'cadence', 'nextDueDate', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'title', 'description', 'amountCoins', 'cadence',
+          'billingDayOfMonth', 'nextDueDate', 'active', 'status',
+          'lastPaymentStatus', 'lastPaidCoins', 'lastShortfallCoins',
+          'lastProcessedAtIso', 'lastScheduledDueDate', 'createdAt', 'updatedAt'
+        ])
         && isOwnerField(data)
         && isValidId(data.childId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
         && isValidIntRange(data.amountCoins, 0, 100000)
         && data.cadence in ['Weekly', 'Monthly']
+        && (!('billingDayOfMonth' in data) || isValidIntRange(data.billingDayOfMonth, 1, 31))
         && isValidDateStr(data.nextDueDate)
         && data.active is bool
+        && (!('status' in data) || data.status in ['active', 'paused', 'cancelled'])
+        && (!('lastPaymentStatus' in data) || data.lastPaymentStatus in ['full', 'partial', 'skipped_zero'])
+        && (!('lastPaidCoins' in data) || isValidIntRange(data.lastPaidCoins, 0, 100000))
+        && (!('lastShortfallCoins' in data) || isValidIntRange(data.lastShortfallCoins, 0, 100000))
+        && (!('lastProcessedAtIso' in data) || (data.lastProcessedAtIso is string && data.lastProcessedAtIso.size() <= 40))
+        && (!('lastScheduledDueDate' in data) || isValidOptionalDateStr(data.lastScheduledDueDate))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -149,7 +254,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'childId', 'label', 'principalCoins', 'baseRatePercent',
           'goodnessBonusPercent', 'termDays', 'startDate', 'maturesDate', 'status',
-          'createdAt', 'updatedAt'
+          'multiplier', 'earlyBreakEnabled', 'expectedProfitCoins', 'actualPaidCoins',
+          'processedAtIso', 'createdAt', 'updatedAt'
         ])
         && isOwnerField(data)
         && isValidId(data.childId)
@@ -161,19 +267,40 @@ service cloud.firestore {
         && isValidDateStr(data.startDate)
         && isValidDateStr(data.maturesDate)
         && data.status in ['active', 'matured', 'withdrawn_early']
+        && (!('multiplier' in data) || (data.multiplier is number && data.multiplier >= 1 && data.multiplier <= 5))
+        && (!('earlyBreakEnabled' in data) || data.earlyBreakEnabled is bool)
+        && (!('expectedProfitCoins' in data) || isValidIntRange(data.expectedProfitCoins, 0, 1000000))
+        && (!('actualPaidCoins' in data) || isValidIntRange(data.actualPaidCoins, 0, 2000000))
+        && (!('processedAtIso' in data) || (data.processedAtIso is string && data.processedAtIso.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidShopCategory(cat) {
+      return cat in [
+        'Little Treats', 'Fun Stuff', 'Big Adventures', 'Dream Rewards',
+        'Toy', 'Treat', 'Experience', 'Family Time'
+      ];
+    }
+
     function isValidShopItem(data) {
       return data.keys().hasAll(['ownerId', 'title', 'description', 'category', 'basePriceCoins', 'active', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'title', 'description', 'category', 'basePriceCoins', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'category', 'basePriceCoins', 'active',
+          'imageUrl', 'eligibleChildIds', 'quantityLimit', 'quantityRemaining', 'isFree',
+          'createdAt', 'updatedAt'
+        ])
         && isOwnerField(data)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
         && data.description is string && data.description.size() <= 200
-        && data.category in ['Toy', 'Treat', 'Experience', 'Family Time']
-        && isValidIntRange(data.basePriceCoins, 1, 1000000)
+        && isValidShopCategory(data.category)
+        && isValidIntRange(data.basePriceCoins, 0, 1000000)
         && data.active is bool
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 400))
+        && (!('eligibleChildIds' in data) || (data.eligibleChildIds is list && data.eligibleChildIds.size() <= 20))
+        && (!('quantityLimit' in data) || data.quantityLimit == null || isValidIntRange(data.quantityLimit, 0, 100000))
+        && (!('quantityRemaining' in data) || data.quantityRemaining == null || isValidIntRange(data.quantityRemaining, 0, 100000))
+        && (!('isFree' in data) || data.isFree is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -187,18 +314,27 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'childId', 'shopItemId', 'title', 'category',
           'quotedPriceCoins', 'discountPercent', 'wishNote', 'status', 'decisionNote',
-          'createdAt', 'updatedAt'
+          'paidTxId', 'refundTxId', 'deductedCoins',
+          'alternativeTitle', 'alternativePriceCoins', 'alternativeNote',
+          'processedAtIso', 'createdAt', 'updatedAt'
         ])
         && isOwnerField(data)
         && isValidId(data.childId)
         && isValidOptionalId(data.shopItemId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 80
-        && data.category in ['Toy', 'Treat', 'Experience', 'Family Time']
+        && isValidShopCategory(data.category)
         && isValidIntRange(data.quotedPriceCoins, 0, 1000000)
         && isValidIntRange(data.discountPercent, 0, 50)
         && data.wishNote is string && data.wishNote.size() <= 220
-        && data.status in ['pending', 'approved', 'declined']
+        && data.status in ['pending', 'approved', 'declined', 'cancelled']
         && data.decisionNote is string && data.decisionNote.size() <= 200
+        && (!('paidTxId' in data) || isValidOptionalId(data.paidTxId))
+        && (!('refundTxId' in data) || isValidOptionalId(data.refundTxId))
+        && (!('deductedCoins' in data) || isValidIntRange(data.deductedCoins, 0, 1000000))
+        && (!('alternativeTitle' in data) || (data.alternativeTitle is string && data.alternativeTitle.size() <= 80))
+        && (!('alternativePriceCoins' in data) || isValidIntRange(data.alternativePriceCoins, 0, 1000000))
+        && (!('alternativeNote' in data) || (data.alternativeNote is string && data.alternativeNote.size() <= 200))
+        && (!('processedAtIso' in data) || (data.processedAtIso is string && data.processedAtIso.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -269,18 +405,51 @@ service cloud.firestore {
       allow list: if isVerified() && existing().ownerId == request.auth.uid;
       allow create: if isVerified()
         && isValidId(familyId)
-        && isValidFamily(incoming())
+        && isValidFamilyCreate(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isVerified()
         && isValidId(familyId)
-        && isValidFamily(incoming())
+        && isValidFamilyUpdate(incoming())
         && existing().ownerId == request.auth.uid
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentDisplayName', 'currencyName', 'parentPin', 'updatedAt']);
+        // Forbid writing any new non-empty plaintext parentPin; only allow clearing legacy field to ''
+        && (!('parentPin' in incoming().diff(existing()).affectedKeys()) || incoming().parentPin == '')
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'parentDisplayName', 'currencyName', 'timezone', 'inactivityTimeoutMinutes', 'parentPin', 'parents', 'starSavingOptions', 'updatedAt']);
       allow delete: if false;
+
+      // --- Hashed PIN Credentials (household safeguard, app-level) ---
+      match /pinCredentials/{credId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(credId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(credId)
+          && isValidPinCredential(incoming())
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && (
+            (incoming().subjectType == 'parent' && incoming().subjectId == credId && (credId == 'parent' || credId.matches('^parent_[a-zA-Z0-9_\\-]+$')))
+            || (incoming().subjectType == 'child' && incoming().subjectId == credId && childExists(familyId, credId))
+          );
+        allow update: if isVerified()
+          && isValidId(familyId) && isValidId(credId)
+          && isValidPinCredential(incoming())
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().subjectType == existing().subjectType
+          && incoming().subjectId == existing().subjectId
+          && incoming().updatedAt == request.time
+          && isFamilyOwner(familyId)
+          && (
+            // Action: Record failed attempt / clear lockout on verified PIN
+            incoming().diff(existing()).affectedKeys().hasOnly(['failedAttempts', 'lockedUntil', 'updatedAt'])
+            // Action: Set / reset hashed PIN credential
+            || incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'pinSalt', 'iterations', 'failedAttempts', 'lockedUntil', 'updatedAt'])
+          );
+        allow delete: if false;
+      }
 
       // --- Children ---
       match /children/{childId} {
@@ -302,8 +471,19 @@ service cloud.firestore {
           && isFamilyOwner(familyId)
           && (
             // Action: Update Profile & Allowance Settings
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarColor', 'age', 'allowanceAmount', 'allowanceDay', 'nextAllowanceDate', 'updatedAt'])
-            // Action: Update Balance (coins)
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarColor', 'age', 'allowanceAmount', 'allowanceDay', 'nextAllowanceDate', 'allowances', 'updatedAt'])
+            // Action: Update multiple allowance schedules
+            || incoming().diff(existing()).affectedKeys().hasOnly(['allowances', 'updatedAt'])
+            // Action: Soft-archive or restore child profile (preserves history)
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            // Action: Update Balance (coins), monotonic ledger sequence, and allowance schedules
+            || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'lastLedgerSeq', 'nextAllowanceDate', 'allowances', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'lastLedgerSeq', 'allowances', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'lastLedgerSeq', 'nextAllowanceDate', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'lastLedgerSeq', 'updatedAt'])
+            // Action: Initial opening-balance ledger sequence setup on child creation
+            || incoming().diff(existing()).affectedKeys().hasOnly(['lastLedgerSeq', 'updatedAt'])
+            // Legacy action compatibility
             || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'nextAllowanceDate', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'updatedAt'])
             // Action: Update Goodness Score
@@ -316,20 +496,52 @@ service cloud.firestore {
 
       // --- Immutable Transactions Ledger ---
       match /transactions/{txId} {
-        allow get: if isVerified() && isValidId(familyId) && isValidId(txId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        // Allow owner to get non-existent txId during runTransaction idempotency checks (resource == null).
+        allow get: if isVerified() && isValidId(familyId) && isValidId(txId) && isFamilyOwner(familyId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(familyId) && isValidId(txId)
           && isValidTransaction(incoming())
           && incoming().createdAt == request.time
           && isFamilyOwner(familyId)
-          && childExists(familyId, incoming().childId);
+          && childExists(familyId, incoming().childId)
+          // Enforce deterministic opening-balance ID (one positive opening entry starting from 0 per child)
+          && (incoming().type != 'opening_balance' || (
+            txId == 'opening_' + incoming().childId
+            && incoming().amountCoins > 0
+            && (!('balanceBefore' in incoming()) || incoming().balanceBefore == 0)
+          ))
+          // Enforce deterministic reversal ID, matching child/amount, and disallow reversing a reversal
+          && (incoming().type != 'reversal' || (
+            'reversesTxId' in incoming()
+            && txId == 'rev_' + incoming().reversesTxId
+            && exists(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().reversesTxId))
+            && get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().reversesTxId)).data.type != 'reversal'
+            && get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().reversesTxId)).data.childId == incoming().childId
+            && get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().reversesTxId)).data.amountCoins == -incoming().amountCoins
+          ))
+          // Only credit transactions may carry creditsTxId; enforce link to an existing negative deduction for the same child
+          && (!('creditsTxId' in incoming()) || incoming().type == 'credit')
+          && (incoming().type != 'credit' || (
+            'creditsTxId' in incoming()
+            && incoming().amountCoins > 0
+            && txId.matches('^cred_[a-zA-Z0-9_\\-]+$')
+            && exists(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().creditsTxId))
+            && get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().creditsTxId)).data.childId == incoming().childId
+            && get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().creditsTxId)).data.amountCoins < 0
+            && get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().creditsTxId)).data.type != 'credit'
+            && get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().creditsTxId)).data.type != 'reversal'
+            && incoming().amountCoins <= -get(/databases/$(database)/documents/families/$(familyId)/transactions/$(incoming().creditsTxId)).data.amountCoins
+          ))
+          // Enforce positive refund amount on deterministic shop refund transactions
+          && (!txId.matches('^shopref_.*$') || (incoming().type == 'refund' && incoming().amountCoins > 0));
         allow update, delete: if false;
       }
 
       // --- Gummy Jobs ---
       match /jobs/{jobId} {
-        allow get: if isVerified() && isValidId(familyId) && isValidId(jobId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        // Allow owner to check non-existent occurrence ID during idempotent recurring catch-up (resource == null).
+        allow get: if isVerified() && isValidId(familyId) && isValidId(jobId) && isFamilyOwner(familyId) && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(familyId) && isValidId(jobId)
@@ -349,10 +561,24 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
           && (
-            // Action: Child submits or parent returns/approves
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-            // Action: Parent edits or delegates job
-            || (childExists(familyId, incoming().childId) && incoming().diff(existing()).affectedKeys().hasOnly(['childId', 'title', 'description', 'rewardCoins', 'dueDate', 'updatedAt']))
+            // Action: Child marks job done / awaiting approval (never awards Coins)
+            (incoming().status == 'submitted'
+              && existing().status in ['open', 'returned', 'rejected']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedAtIso', 'updatedAt']))
+            // Action: Parent rejects or returns submission with optional reason and retry toggle
+            || (incoming().status in ['rejected', 'returned']
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason', 'allowRetry', 'updatedAt']))
+            // Action: Parent approves submission (atomic payout via Stage 2 ledger)
+            || (incoming().status == 'approved'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedAmountCoins', 'approvedBy', 'approvedAtIso', 'paidTxId', 'sweetBoostType', 'sweetBoostValue', 'rejectionReason', 'updatedAt']))
+            // Action: Parent pauses, reactivates, or archives a job / series
+            || incoming().diff(existing()).affectedKeys().hasOnly(['seriesState', 'updatedAt'])
+            // Action: Parent edits job details, recurrence, Sweet Boost, or delegates to another child
+            || (childExists(familyId, incoming().childId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['childId', 'title', 'description', 'rewardCoins', 'dueDate', 'recurrenceType', 'recurrenceWeekdays', 'recurrenceDayOfMonth', 'sweetBoostType', 'sweetBoostValue', 'seriesState', 'updatedAt']))
+            // Legacy simple status update compatibility
+            || (incoming().status != 'approved'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
           );
         allow delete: if isVerified() && isValidId(familyId) && isValidId(jobId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
       }
@@ -377,10 +603,12 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
           && (
-            // Action: Pay bill (advance next due date)
-            incoming().diff(existing()).affectedKeys().hasOnly(['nextDueDate', 'updatedAt'])
-            // Action: Edit or toggle bill
-            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amountCoins', 'cadence', 'nextDueDate', 'active', 'updatedAt'])
+            // Action: Pay/process bill (advance next due date & record status)
+            incoming().diff(existing()).affectedKeys().hasOnly(['nextDueDate', 'lastPaymentStatus', 'lastPaidCoins', 'lastShortfallCoins', 'lastProcessedAtIso', 'lastScheduledDueDate', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['nextDueDate', 'updatedAt'])
+            // Action: Edit, pause/resume, or cancel bill
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'amountCoins', 'cadence', 'billingDayOfMonth', 'nextDueDate', 'active', 'status', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['active', 'status', 'updatedAt'])
           );
         allow delete: if isVerified() && isValidId(familyId) && isValidId(billId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
       }
@@ -409,7 +637,10 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
           && incoming().status in ['matured', 'withdrawn_early']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actualPaidCoins', 'processedAtIso', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          );
         allow delete: if false;
       }
 
@@ -431,7 +662,10 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
-          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'basePriceCoins', 'active', 'updatedAt']);
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'basePriceCoins', 'active', 'imageUrl', 'eligibleChildIds', 'quantityLimit', 'quantityRemaining', 'isFree', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['quantityRemaining', 'updatedAt'])
+          );
         allow delete: if isVerified() && isValidId(familyId) && isValidId(itemId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
       }
 
@@ -458,8 +692,12 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
           && (
-            // Action: Parent approves or declines (optionally pricing a custom wish)
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'quotedPriceCoins', 'discountPercent', 'decisionNote', 'updatedAt'])
+            // Action: Parent approves, declines, or cancels (optionally pricing a custom wish, refunding, or offering an alternative)
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'quotedPriceCoins', 'discountPercent', 'decisionNote',
+              'refundTxId', 'alternativeTitle', 'alternativePriceCoins',
+              'alternativeNote', 'processedAtIso', 'updatedAt'
+            ])
           );
         allow delete: if isVerified() && isValidId(familyId) && isValidId(reqId) && existing().ownerId == request.auth.uid && existing().status == 'pending' && isFamilyOwner(familyId);
       }

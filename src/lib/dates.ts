@@ -17,8 +17,29 @@ export function addDaysIso(baseIso: string, days: number): string {
   return `${yy}-${mm}-${dd}`;
 }
 
-export function advanceBillDate(currentIso: string, cadence: BillCadence): string {
-  return cadence === 'Weekly' ? addDaysIso(currentIso, 7) : addDaysIso(currentIso, 30);
+function daysInMonth(year: number, month1Based: number): number {
+  return new Date(year, month1Based, 0).getDate();
+}
+
+export function advanceMonthlyClamped(currentIso: string, anchorDayOfMonth?: number): string {
+  const [y, m, d] = currentIso.split('-').map(Number);
+  const baseYear = y || 2026;
+  const baseMonth = m || 1;
+  const anchor = Math.max(1, Math.min(31, Math.round(anchorDayOfMonth ?? (d || 1))));
+  const nextMonth = baseMonth === 12 ? 1 : baseMonth + 1;
+  const nextYear = baseMonth === 12 ? baseYear + 1 : baseYear;
+  const clampedDay = Math.min(anchor, daysInMonth(nextYear, nextMonth));
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+export function advanceBillDate(
+  currentIso: string,
+  cadence: BillCadence,
+  anchorDayOfMonth?: number
+): string {
+  return cadence === 'Weekly'
+    ? addDaysIso(currentIso, 7)
+    : advanceMonthlyClamped(currentIso, anchorDayOfMonth);
 }
 
 const DAY_INDEX: Record<AllowanceDay, number> = {

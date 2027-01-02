@@ -19,6 +19,7 @@ interface JudgeHubProps {
   commitments: Commitment[];
   concerns: FairnessConcern[];
   goodnessEvents: GoodnessEvent[];
+  readOnlyPreview?: boolean;
   onNotice: (msg: string) => void;
 }
 
@@ -38,6 +39,7 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
   commitments,
   concerns,
   goodnessEvents,
+  readOnlyPreview = false,
   onNotice,
 }) => {
   const [section, setSection] = useState<JudgeSection>('commitments');
@@ -62,7 +64,7 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
 
   const handleRaiseConcern = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !details.trim()) return;
+    if (readOnlyPreview || !title.trim() || !details.trim()) return;
     setBusy(true);
     try {
       await createConcern(familyId, ownerId, {
@@ -168,7 +170,7 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                     </p>
                     {c.note && <p className="text-xs text-[#7A807A] mt-1">{c.note}</p>}
                   </div>
-                  {c.status !== 'kept' && (
+                  {!readOnlyPreview && c.status !== 'kept' && (
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
@@ -250,10 +252,10 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
             </label>
             <button
               type="submit"
-              disabled={busy}
-              className="w-full px-4 py-2.5 rounded-lg bg-[#3C4D7E] text-white text-sm font-semibold hover:bg-[#2B3860] transition-colors cursor-pointer"
+              disabled={busy || readOnlyPreview}
+              className="w-full px-4 py-2.5 rounded-lg bg-[#3C4D7E] text-white text-sm font-semibold hover:bg-[#2B3860] transition-colors cursor-pointer disabled:opacity-50"
             >
-              {busy ? 'Sharing...' : 'Share with the Judge'}
+              {readOnlyPreview ? 'Read-only preview' : busy ? 'Sharing...' : 'Share with the Judge'}
             </button>
           </form>
 

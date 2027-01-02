@@ -2,8 +2,13 @@ import React, { useMemo, useState } from 'react';
 import { ArrowRight, Check, Target } from 'lucide-react';
 import { ASSETS } from '../lib/assets';
 import { updateChildGoal } from '../lib/bankService';
-import { daysUntil, formatShortDate } from '../lib/dates';
-import { calculateStarPayout, getGoodnessBenefits } from '../lib/goodness';
+import { daysUntil, formatShortDate, todayIso } from '../lib/dates';
+import { getGoodnessBenefits } from '../lib/goodness';
+import {
+  buildComingUpEvents,
+  calculateGoalProgressPercent,
+  getEffectiveAllowanceSchedules,
+} from '../lib/stage4to7Logic';
 import {
   ActiveTab,
   Adventure,
@@ -30,17 +35,8 @@ interface ChildOverviewProps {
   adventures: Adventure[];
   commitments: Commitment[];
   concerns: FairnessConcern[];
+  readOnlyPreview?: boolean;
   onNavigate: (tab: ActiveTab) => void;
-}
-
-interface ComingUpItem {
-  id: string;
-  date: string;
-  kind: string;
-  title: string;
-  detail: string;
-  tone: 'banker' | 'shopkeeper' | 'judge';
-  targetTab: ActiveTab;
 }
 
 export const ChildOverview: React.FC<ChildOverviewProps> = ({
@@ -55,16 +51,25 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
   adventures,
   commitments,
   concerns,
+  readOnlyPreview = false,
   onNavigate,
 }) => {
   const [editingGoal, setEditingGoal] = useState(false);
   const [goalTitle, setGoalTitle] = useState(child.goalTitle);
   const [goalTarget, setGoalTarget] = useState(String(child.goalTargetCoins || ''));
   const [savingGoal, setSavingGoal] = useState(false);
+  const [showAllComingUp, setShowAllComingUp] = useState(false);
 
   const goodness = getGoodnessBenefits(child.goodnessScore);
   const childJobs = useMemo(
-    () => jobs.filter((j) => j.childId === child.id && j.status !== 'approved'),
+    () =>
+      jobs.filter(
+        (j) =>
+          j.childId === child.id &&
+          (j.seriesState || 'active') === 'active' &&
+          j.status !== 'approved' &&
+          !(j.status === 'rejected' && j.allowRetry === false)
+      ),
     [jobs, child.id]
   );
   const childBills = useMemo(
@@ -89,67 +94,26 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
   );
 
   const totalSavedInStars = childSavings.reduce((acc, s) => acc + s.principalCoins, 0);
+  const activeAllowances = useMemo(
+    () => getEffectiveAllowanceSchedules(child).filter((a) => a.status === 'active' && a.amountCoins > 0),
+    [child]
+  );
 
-  const comingUp: ComingUpItem[] = useMemo(() => {
-    const items: ComingUpItem[] = [];
-    if (child.allowanceAmount > 0 && child.nextAllowanceDate) {
-      items.push({
-        id: 'allowance',
-        date: child.nextAllowanceDate,
-        kind: 'Pocket money',
-        title: `${child.allowanceDay} allowance`,
-        detail: `+${child.allowanceAmount} ${currencyName}`,
-        tone: 'banker',
-        targetTab: 'banker',
-      });
-    }
-    childBills.forEach((b) => {
-      items.push({
-        id: `bill-${b.id}`,
-        date: b.nextDueDate,
-        kind: 'Mini-Bill',
-        title: b.title,
-        detail: `${b.amountCoins} coins · ${b.cadence}`,
-        tone: 'banker',
-        targetTab: 'banker',
-      });
-    });
-    childSavings.forEach((s) => {
-      const calc = calculateStarPayout(
-        s.principalCoins,
-        s.baseRatePercent,
-        s.goodnessBonusPercent
-      );
-      items.push({
-        id: `sav-${s.id}`,
-        date: s.maturesDate,
-        kind: 'Star matures',
-        title: s.label,
-        detail: `${calc.totalPayout} coins ready`,
-        tone: 'banker',
-        targetTab: 'banker',
-      });
-    });
-    adventures
-      .filter((a) => a.status === 'upcoming')
-      .forEach((a) => {
-        items.push({
-          id: `adv-${a.id}`,
-          date: a.scheduledDate,
-          kind: 'Gummy Adventure',
-          title: a.title,
-          detail: 'Free family time',
-          tone: 'shopkeeper',
-          targetTab: 'shopkeeper',
-        });
-      });
-    return items.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 6);
-  }, [child, currencyName, childBills, childSavings, adventures]);
+  const comingUp = useMemo(
+    () =>
+      buildComingUpEvents({
+        child,
+        currencyName,
+        bills: childBills,
+        savings: childSavings,
+        adventures,
+        today: todayIso(),
+      }),
+    [child, currencyName, childBills, childSavings, adventures]
+  );
+  const visibleComingUp = showAllComingUp ? comingUp : comingUp.slice(0, 5);
 
-  const goalPct =
-    child.goalTargetCoins > 0
-      ? Math.min(100, Math.round((child.coinBalance / child.goalTargetCoins) * 100))
-      : 0;
+  const goalPct = calculateGoalProgressPercent(child.coinBalance, child.goalTargetCoins);
   const coinsLeftForGoal = Math.max(0, child.goalTargetCoins - child.coinBalance);
 
   const handleSaveGoal = async (e: React.FormEvent) => {
@@ -188,8 +152,16 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
             </div>
             <p className="text-xs text-[#7A807A] tabular-nums">
               {totalSavedInStars > 0
-                ? `${totalSavedInStars} coins growing in Star Savings · ${child.allowanceAmount} every ${child.allowanceDay}`
-                : `${child.allowanceAmount} pocket money every ${child.allowanceDay}`}
+                ? `${totalSavedInStars} coins growing in Star Savings`
+                : ''}
+              {totalSavedInStars > 0 && activeAllowances.length > 0 ? ' · ' : ''}
+              {activeAllowances.length === 1
+                ? `${activeAllowances[0].amountCoins} ${activeAllowances[0].cadence.toLowerCase()} pocket money`
+                : activeAllowances.length > 1
+                ? `${activeAllowances.length} pocket money schedules`
+                : totalSavedInStars === 0
+                ? 'Whole coins ready to save or spend'
+                : ''}
             </p>
           </div>
 
@@ -204,13 +176,15 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
                       {child.goalTitle ? `Goal: ${child.goalTitle}` : 'Pick a savings goal'}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={openGoalEditor}
-                    className="text-xs font-medium text-[#5B615C] hover:text-[#1F2320] underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {child.goalTitle ? 'Change goal' : 'Set goal'}
-                  </button>
+                  {!readOnlyPreview && (
+                    <button
+                      type="button"
+                      onClick={openGoalEditor}
+                      className="text-xs font-medium text-[#5B615C] hover:text-[#1F2320] underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {child.goalTitle ? 'Change goal' : 'Set goal'}
+                    </button>
+                  )}
                 </div>
 
                 {child.goalTitle && child.goalTargetCoins > 0 ? (
@@ -361,47 +335,62 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
         <div className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl p-6">
           <div className="flex items-center justify-between gap-4 mb-4">
             <h2 className="font-display text-xl font-semibold text-[#1F2320]">Coming up</h2>
-            <span className="text-xs text-[#7A807A]">Next few days</span>
+            <span className="text-xs text-[#7A807A]">Bills & pocket money within 7 days</span>
           </div>
 
           {comingUp.length === 0 ? (
             <p className="text-sm text-[#5B615C] py-6">
-              Nothing scheduled just yet. Add pocket money, a Mini-Bill, or a free Gummy Adventure.
+              Nothing coming up in the next week.
             </p>
           ) : (
-            <ul className="divide-y divide-[#E5E1D8]">
-              {comingUp.map((item) => {
-                const days = daysUntil(item.date);
-                const toneColor =
-                  item.tone === 'banker'
-                    ? 'text-[#1B6F50]'
-                    : item.tone === 'shopkeeper'
-                    ? 'text-[#B8424D]'
-                    : 'text-[#3C4D7E]';
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(item.targetTab)}
-                      className="w-full py-3.5 flex items-center justify-between gap-4 text-left hover:bg-[#F9F8F5] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-[#1F2320] truncate">{item.title}</p>
-                        <p className="text-xs text-[#5B615C] mt-0.5">
-                          <span className={toneColor}>{item.kind}</span>
-                          <span aria-hidden="true"> · </span>
-                          <span className="tabular-nums">{item.detail}</span>
-                        </p>
-                      </div>
-                      <span className="text-xs font-mono text-[#5B615C] tabular-nums whitespace-nowrap shrink-0">
-                        {formatShortDate(item.date)}
-                        {days <= 0 ? ' (due)' : ''}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <>
+              <ul className="divide-y divide-[#E5E1D8]">
+                {visibleComingUp.map((item) => {
+                  const days = daysUntil(item.date);
+                  const toneColor =
+                    item.tone === 'banker'
+                      ? 'text-[#1B6F50]'
+                      : item.tone === 'shopkeeper'
+                      ? 'text-[#B8424D]'
+                      : 'text-[#3C4D7E]';
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(item.targetTab)}
+                        className="w-full py-3.5 flex items-center justify-between gap-4 text-left hover:bg-[#F9F8F5] -mx-2 px-2 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[#1F2320] truncate">{item.title}</p>
+                          <p className="text-xs text-[#5B615C] mt-0.5">
+                            <span className={toneColor}>{item.kind}</span>
+                            <span aria-hidden="true"> · </span>
+                            <span className="tabular-nums">{item.detail}</span>
+                          </p>
+                        </div>
+                        <span className={`text-xs font-mono tabular-nums whitespace-nowrap shrink-0 ${item.awaitingParentProcessing ? 'text-[#9F6313]' : 'text-[#5B615C]'}`}>
+                          {formatShortDate(item.date)}
+                          {days <= 0 ? ' (awaiting)' : ''}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {comingUp.length > 5 && (
+                <div className="pt-3 border-t border-[#E5E1D8] mt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllComingUp((prev) => !prev)}
+                    className="text-xs font-medium text-[#1B6F50] hover:underline underline-offset-2 cursor-pointer"
+                  >
+                    {showAllComingUp
+                      ? 'Show fewer'
+                      : `Show more (${comingUp.length - 5} more)`}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 

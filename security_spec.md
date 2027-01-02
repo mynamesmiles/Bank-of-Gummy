@@ -1,35 +1,55 @@
-# The Bank of Gummy — Security Specification
+# The Bank of Gummy — Security Specification (Stage 1 + Stage 2)
 
-## 1. Data Invariants
+## 1. Architecture & Honest Limitations (Firebase Starter Tier)
+- One parent-owned Google-authenticated Firebase account (`request.auth.uid`) owns each household under `/families/{familyId}`.
+- **No separate child Firebase accounts** exist on the Starter Tier. Family PINs (minimum 6 digits, PBKDF2-SHA-256 with 16-byte random salt and 150,000 iterations) are **app-level household safeguards** for shared family devices — they are **not** database-level RBAC or cryptographic isolation against a person who already holds the signed-in Google session in browser DevTools.
+- **No Cloud Functions / Admin SDK / Cloud Scheduler**: all rules and transactions run client-side under the signed-in parent's Firestore Security Rules.
+- **Backup exports** explicitly strip `parentPin`, `pinHash`, `pinSalt`, and `pinCredentials` and verify absence after JSON round-trip parsing.
+
+## 2. Data Invariants
 1. Every document in `/families/{familyId}` and all nested subcollections belongs to a verified authenticated Google user (`request.auth != null && request.auth.token.email_verified == true`) whose `uid` equals `ownerId`.
-2. Master Gate: Every subcollection read/write verifies that the parent `/families/{familyId}` exists and has `ownerId == request.auth.uid`.
+2. Master Gate: Every subcollection `get`/`create`/`update`/`delete` verifies that the parent `/families/{familyId}` exists and has `ownerId == request.auth.uid`. Every `allow list` verifies `resource.data.ownerId == request.auth.uid` so queries cannot bypass ownership boundaries.
 3. `ownerId` and `createdAt` are immutable on all documents; `createdAt` and `updatedAt` must equal `request.time`.
-4. `transactions` and `goodnessEvents` are append-only immutable ledgers (`allow update, delete: if false;`).
-5. `coinBalance` is always an integer `>= 0` and `<= 1000000`; `goodnessScore` is always an integer between `0` and `100`.
-6. Terminal states are locked:
+4. **Plaintext PIN prohibition**: Creating a new `Family` document requires `schemaVersion == 2`, `timezone`, and `inactivityTimeoutMinutes`, and forbids `parentPin`. Updating a legacy `Family` document forbids setting or changing `parentPin` to any non-empty value (only clearing to `''` is permitted).
+5. **Hashed PIN credentials (`/families/{familyId}/pinCredentials/{credId}`)**:
+   - `pinHash` length `32..128`, `pinSalt` length `16..64`, `iterations` `100000..1000000`, `failedAttempts` `0..1000`, `lockedUntil` timestamp or `null`.
+   - `subjectType` and `subjectId` are immutable; child credentials require the referenced child doc to exist.
+   - `allow delete: if false;` (credentials are overwritten cleanly on PIN reset).
+6. **Soft-archiving children**: `ChildProfile.status` accepts `'active'` or `'archived'` (optional when reading pre-Step-1 legacy records). The Step 1 UI archives/restores children instead of deleting history.
+7. `transactions` and `goodnessEvents` are append-only immutable ledgers (`allow update, delete: if false;`).
+8. **Stage 2 Coin balance & ledger invariants**:
+   - Single whole-number `coinBalance` per child (`0..1000000`). No overdrafts, no reserved balance.
+   - `amountCoins` on `transactions` is a non-zero integer (`-1000000..1000000`, `!= 0`).
+   - When `balanceBefore` is present (all Stage 2+ writes), Firestore rules verify `balanceBefore + amountCoins == balanceAfter`.
+   - `lastLedgerSeq` (`0..100000000`) and `ledgerSeq` (`1..100000000`) track monotonic per-child ledger sequence.
+   - **Deterministic reversal ID**: `type == 'reversal'` requires `txId == 'rev_' + reversesTxId`, requires the original transaction to exist, and forbids reversing another reversal. Combined with `allow update, delete: if false;`, double reversals are prevented at the database-rules level.
+   - **Deterministic opening-balance ID**: `type == 'opening_balance'` requires `txId == 'opening_' + childId`, `amountCoins > 0`, and `balanceBefore == 0`, preventing duplicate opening-balance entries on child initialization.
+   - **Honest limitation**: Because there are no Cloud Functions / Admin SDK and one parent Google account handles both Parent and Child Mode on shared devices, manual-adjustment UI separation is app-level rather than database-level RBAC.
+9. `goodnessScore` is always an integer `0..100`.
+10. Terminal states are locked:
    - `jobs` with `status == 'approved'` cannot be updated.
    - `savings` with `status in ['matured', 'withdrawn_early']` cannot be updated.
    - `shopRequests` with `status in ['approved', 'declined']` cannot be updated.
    - `concerns` with `status == 'resolved'` cannot be updated.
    - `commitments` with `status == 'kept'` cannot be updated.
-7. Every document ID path variable matches `^[a-zA-Z0-9_\-]+$` and has length `<= 128`.
-8. Every `allow list` verifies `resource.data.ownerId == request.auth.uid` so queries cannot bypass ownership boundaries.
+11. Every document ID path variable matches `^[a-zA-Z0-9_\-]+$` and has length `<= 128`.
 
-## 2. The "Dirty Dozen" Payloads (All Must Fail with PERMISSION_DENIED)
+## 3. The "Dirty Dozen" Payloads (All Must Fail with PERMISSION_DENIED)
 1. **Unauthenticated read/write**: `auth = null` attempting `get /families/fam1`.
 2. **Unverified email spoofing**: `auth = { uid: 'u1', token: { email_verified: false } }` creating `/families/fam1`.
 3. **Owner ID spoofing**: `u1` creating `/families/fam1` with `{ ownerId: 'u2', ... }`.
 4. **Shadow field injection**: `u1` creating `/families/fam1` with extra field `isAdmin: true`.
-5. **Cross-family read**: `u2` reading `/families/fam1/children/c1` owned by `u1`.
-6. **ID poisoning**: `u1` creating `/families/bad$id!space` or a 1,500-char doc ID.
-7. **Timestamp forgery**: `u1` creating `/families/fam1/jobs/j1` with client `createdAt` not equal to `request.time`.
-8. **Negative balance / invalid Goodness score**: `u1` updating `child.coinBalance` to `-50` or `goodnessScore` to `150`.
-9. **Terminal state unlock**: `u1` mutating an `approved` job back to `open`.
-10. **Ledger tampering**: `u1` calling `update` or `delete` on `/families/fam1/transactions/tx1`.
-11. **Unbounded array poisoning**: `u1` updating `adventure.favoriteChildIds` with 20 elements (max 12) or non-string element `[123]`.
+5. **Plaintext parentPin injection**: `u1` creating `/families/fam1` with `parentPin: '123456'` or updating an existing family's `parentPin` to a non-empty string.
+6. **Cross-family read**: `u2` reading `/families/fam1/children/c1` or `/families/fam1/pinCredentials/parent` owned by `u1`.
+7. **ID poisoning**: `u1` creating `/families/bad$id!space` or a 1,500-char doc ID.
+8. **Timestamp forgery**: `u1` creating `/families/fam1/jobs/j1` with client `createdAt` not equal to `request.time`.
+9. **Weak PIN iterations / credential deletion**: `u1` writing `iterations: 1000` or deleting `/families/fam1/pinCredentials/parent`.
+10. **Negative balance / invalid Goodness score**: `u1` updating `child.coinBalance` to `-50` or `goodnessScore` to `150`.
+11. **Terminal state unlock & ledger tampering**: `u1` mutating an `approved` job, calling `update`/`delete` on `/families/fam1/transactions/tx1`, writing `balanceBefore: 10, amountCoins: 5, balanceAfter: 99`, creating a zero-coin transaction, or creating a duplicate reversal with a random doc ID.
 12. **Blanket list query**: `u2` issuing a collection list query without matching `ownerId == request.auth.uid`.
 
-## 3. Relationships
+## 4. Relationships
 - Master Source of Truth: `/families/{familyId}` (`ownerId == request.auth.uid`).
-- All subcollections (`children`, `transactions`, `jobs`, `bills`, `savings`, `shopItems`, `shopRequests`, `adventures`, `commitments`, `concerns`, `goodnessEvents`) derive access exclusively from the parent family's `ownerId`.
-- Creating child-linked records (`transactions`, `jobs`, `bills`, `savings`, `shopRequests`, `commitments`, `concerns`, `goodnessEvents`) checks `exists(/databases/$(database)/documents/families/$(familyId)/children/$(incoming().childId))` to prevent orphaned records.
+- All subcollections (`children`, `pinCredentials`, `transactions`, `jobs`, `bills`, `savings`, `shopItems`, `shopRequests`, `adventures`, `commitments`, `concerns`, `goodnessEvents`) derive access exclusively from the parent family's `ownerId`.
+- Creating child-linked records (including child `pinCredentials`) checks `exists(/databases/$(database)/documents/families/$(familyId)/children/$(childId))` to prevent orphaned records.
+

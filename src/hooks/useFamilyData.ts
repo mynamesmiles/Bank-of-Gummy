@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { safeTimestampMs } from '../lib/dates';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { db } from '../lib/firebase';
+import { compareTransactionsNewestFirst } from '../lib/ledgerLogic';
 import {
   Adventure,
   ChildProfile,
@@ -12,6 +13,7 @@ import {
   GoodnessEvent,
   GummyJob,
   MiniBill,
+  PinCredential,
   ShopItem,
   ShopRequest,
   StarSaving,
@@ -21,6 +23,7 @@ export interface HouseholdState {
   families: Family[];
   activeFamily: Family | null;
   children: ChildProfile[];
+  pinCredentials: PinCredential[];
   transactions: CoinTransaction[];
   jobs: GummyJob[];
   bills: MiniBill[];
@@ -33,14 +36,17 @@ export interface HouseholdState {
   goodnessEvents: GoodnessEvent[];
   loadingFamilies: boolean;
   loadingData: boolean;
+  dataError: string | null;
 }
 
 export function useFamilyData(authReady: boolean, uid: string | null): HouseholdState {
   const [families, setFamilies] = useState<Family[]>([]);
   const [loadingFamilies, setLoadingFamilies] = useState(true);
   const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
 
   const [children, setChildren] = useState<ChildProfile[]>([]);
+  const [pinCredentials, setPinCredentials] = useState<PinCredential[]>([]);
   const [transactions, setTransactions] = useState<CoinTransaction[]>([]);
   const [jobs, setJobs] = useState<GummyJob[]>([]);
   const [bills, setBills] = useState<MiniBill[]>([]);
@@ -57,10 +63,12 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
     if (!authReady) return;
     if (!uid) {
       setFamilies([]);
+      setDataError(null);
       setLoadingFamilies(false);
       return;
     }
     setLoadingFamilies(true);
+    setDataError(null);
     const path = 'families';
     const q = query(collection(db, path), where('ownerId', '==', uid), limit(5));
     const unsub = onSnapshot(
@@ -78,8 +86,9 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
         setLoadingFamilies(false);
       },
       (err) => {
+        console.error('Firestore listener failed:', path, err);
+        setDataError('Could not load your family right now. Please check your connection and try again.');
         setLoadingFamilies(false);
-        handleFirestoreError(err, OperationType.LIST, path);
       }
     );
     return unsub;
@@ -92,6 +101,7 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
   useEffect(() => {
     if (!authReady || !uid || !familyId) {
       setChildren([]);
+      setPinCredentials([]);
       setTransactions([]);
       setJobs([]);
       setBills([]);
@@ -107,8 +117,9 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
     }
 
     setLoadingData(true);
+    setDataError(null);
     let readyCount = 0;
-    const total = 11;
+    const total = 12;
     const markReady = () => {
       readyCount += 1;
       if (readyCount >= total) setLoadingData(false);
@@ -130,21 +141,27 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
           markReady();
         },
         (err) => {
+          console.error('Firestore listener failed:', path, err);
+          setDataError(`Could not sync ${subName}. Some data may be temporarily unavailable.`);
           markReady();
-          handleFirestoreError(err, OperationType.LIST, path);
         }
       );
     };
 
     const unsubs = [
       sub<ChildProfile>('children', 16, setChildren, (a, b) => a.name.localeCompare(b.name)),
+      sub<PinCredential>('pinCredentials', 20, setPinCredentials),
       sub<CoinTransaction>(
         'transactions',
         120,
         setTransactions,
-        (a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt)
+        compareTransactionsNewestFirst
       ),
-      sub<GummyJob>('jobs', 80, setJobs, (a, b) => a.dueDate.localeCompare(b.dueDate)),
+      sub<GummyJob>('jobs', 150, setJobs, (a, b) =>
+        (a.occurrenceDate || a.dueDate || '9999-12-31').localeCompare(
+          b.occurrenceDate || b.dueDate || '9999-12-31'
+        )
+      ),
       sub<MiniBill>('bills', 50, setBills, (a, b) => a.nextDueDate.localeCompare(b.nextDueDate)),
       sub<StarSaving>(
         'savings',
@@ -194,6 +211,7 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
     families,
     activeFamily,
     children,
+    pinCredentials,
     transactions,
     jobs,
     bills,
@@ -206,5 +224,6 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
     goodnessEvents,
     loadingFamilies,
     loadingData,
+    dataError,
   };
 }
