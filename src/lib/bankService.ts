@@ -76,6 +76,7 @@ import {
   computeJudgeAmendmentCoinDelta,
   computeJudgeCoinMovement,
   DEFAULT_ADVENTURE_SUGGESTIONS,
+  deriveConcernTitle,
   getJudgeAdjustmentModeLabel,
   getJudgeOutcomeLabel,
   getWeekKeyForDate,
@@ -3909,16 +3910,6 @@ export async function disputeCommitmentToJudge(
         updatedAt: serverTimestamp(),
       });
 
-      const auditEntry: JudgeAuditEntry = {
-        atIso: nowIso,
-        actor: clampStr(child.name, 60),
-        action: 'created',
-        summary: clampStr(
-          `Disputed family commitment "${liveComm.title}" (scheduled ${liveComm.dueDate}).`,
-          240
-        ),
-      };
-
       tx.set(concernRef, {
         ownerId,
         childId: child.id,
@@ -3931,8 +3922,6 @@ export async function disputeCommitmentToJudge(
         relatedCommitmentId: comm.id,
         status: 'open',
         resolutionNote: '',
-        linkedTxIds: [],
-        auditTrail: [auditEntry],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -3953,27 +3942,26 @@ export async function deleteCommitment(familyId: string, commId: string): Promis
   }
 }
 
-// --- Gummy Judge (Stage 8: Parent Issues & Child Concerns with Audit Trail) ---
+// --- Gummy Judge (Simplified: store each value once, no duplicate snapshot) ---
 export async function createConcern(
   familyId: string,
   ownerId: string,
   input: {
     childId: string;
-    kind: ConcernKind;
-    title: string;
+    kind?: ConcernKind;
+    title?: string;
     details: string;
     raisedBy?: string;
     issueDate?: string;
     relatedCommitmentId?: string;
   }
 ): Promise<string> {
-  const cleanTitle = clampStr(input.title, 100);
   const cleanDetails = clampStr(input.details, 400);
-  if (!cleanTitle || !cleanDetails) {
-    throw new LedgerValidationError('Please enter a short summary and explain what happened.');
+  if (!cleanDetails) {
+    throw new LedgerValidationError('Please explain what happened.');
   }
+  const cleanTitle = clampStr(input.title || deriveConcernTitle(cleanDetails, 'Child concern'), 100);
   const concernId = makeId('con');
-  const nowIso = new Date().toISOString();
   const actor = cleanAuthBy(input.raisedBy || 'Child');
   const issueDate =
     input.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.issueDate) ? input.issueDate : todayIso();
@@ -3981,22 +3969,13 @@ export async function createConcern(
     ownerId,
     childId: input.childId,
     initiatedBy: 'child',
-    kind: input.kind,
+    kind: input.kind || 'Unfairness',
     title: cleanTitle,
     details: cleanDetails,
     issueDate,
     raisedBy: actor,
     status: 'open',
     resolutionNote: '',
-    linkedTxIds: [],
-    auditTrail: [
-      {
-        atIso: nowIso,
-        actor,
-        action: 'created',
-        summary: clampStr(`Child raised concern (${input.kind}): ${cleanTitle}`, 240),
-      },
-    ],
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
@@ -4016,46 +3995,58 @@ export async function createParentJudgeIssue(
   ownerId: string,
   input: {
     childId: string;
-    title: string;
+    title?: string;
     details: string;
     raisedBy: string;
     issueDate?: string;
+    proposedWarning?: boolean;
+    proposedCoins?: number;
+    proposedThumbDown?: boolean;
+    proposedPrivilege?: string;
   }
 ): Promise<string> {
-  const cleanTitle = clampStr(input.title, 100);
   const cleanDetails = clampStr(input.details, 400);
-  if (!cleanTitle || !cleanDetails) {
-    throw new LedgerValidationError('Please describe the issue and explain what happened.');
+  if (!cleanDetails) {
+    throw new LedgerValidationError('Please explain what happened.');
   }
+  const cleanTitle = clampStr(input.title || deriveConcernTitle(cleanDetails, 'Parent issue'), 100);
   const concernId = makeId('con');
-  const nowIso = new Date().toISOString();
   const actor = cleanAuthBy(input.raisedBy);
   const issueDate =
     input.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(input.issueDate) ? input.issueDate : todayIso();
+
+  const payload: Record<string, unknown> = {
+    ownerId,
+    childId: input.childId,
+    initiatedBy: 'parent',
+    kind: 'Parent Issue',
+    title: cleanTitle,
+    details: cleanDetails,
+    issueDate,
+    raisedBy: actor,
+    status: 'open',
+    resolutionNote: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (input.proposedWarning) {
+    payload.proposedWarning = true;
+  } else {
+    if (typeof input.proposedCoins === 'number' && Number.isInteger(input.proposedCoins) && input.proposedCoins > 0) {
+      payload.proposedCoins = clampInt(input.proposedCoins, 1, 100000);
+    }
+    if (input.proposedThumbDown) {
+      payload.proposedThumbDown = true;
+    }
+    const cleanPriv = clampStr(input.proposedPrivilege || '', 160);
+    if (cleanPriv) {
+      payload.proposedPrivilege = cleanPriv;
+    }
+  }
+
   try {
-    await setDoc(doc(db, 'families', familyId, 'concerns', concernId), {
-      ownerId,
-      childId: input.childId,
-      initiatedBy: 'parent',
-      kind: 'Parent Issue',
-      title: cleanTitle,
-      details: cleanDetails,
-      issueDate,
-      raisedBy: actor,
-      status: 'open',
-      resolutionNote: '',
-      linkedTxIds: [],
-      auditTrail: [
-        {
-          atIso: nowIso,
-          actor,
-          action: 'created',
-          summary: clampStr(`Parent raised issue: ${cleanTitle}`, 240),
-        },
-      ],
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    await setDoc(doc(db, 'families', familyId, 'concerns', concernId), payload);
     return concernId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `families/${familyId}/concerns/${concernId}`);
@@ -4063,17 +4054,17 @@ export async function createParentJudgeIssue(
 }
 
 /**
- * Child submits their side of the story on a parent-raised Judge issue.
+ * Child submits their reply on a parent-raised Judge issue.
  */
 export async function submitChildJudgeResponse(
   familyId: string,
   concernId: string,
-  childName: string,
+  _childName: string,
   responseText: string
 ): Promise<void> {
   const cleanResp = clampStr(responseText, 400);
   if (!cleanResp) {
-    throw new LedgerValidationError('Please write your response before submitting.');
+    throw new LedgerValidationError('Please write your reply before sending.');
   }
   const concernRef = doc(db, 'families', familyId, 'concerns', concernId);
   try {
@@ -4086,19 +4077,10 @@ export async function submitChildJudgeResponse(
       if (live.status === 'resolved') {
         throw new LedgerValidationError('This case has already been decided.');
       }
-      const nowIso = new Date().toISOString();
-      const actor = cleanAuthBy(childName);
-      const nextAudit = appendJudgeAudit(live.auditTrail, {
-        atIso: nowIso,
-        actor,
-        action: 'child_response',
-        summary: clampStr(`Child submitted response: ${cleanResp}`, 240),
-      });
       tx.update(concernRef, {
         childResponse: cleanResp,
-        childRespondedAtIso: nowIso,
+        childRespondedAtIso: new Date().toISOString(),
         status: 'child_responded',
-        auditTrail: nextAudit,
         updatedAt: serverTimestamp(),
       });
     });
@@ -4155,10 +4137,10 @@ function parseWholeCoinsStrict(raw: number | undefined, label: string): number {
 }
 
 /**
- * Parent records the final decision on a Gummy Judge case (either a parent-raised issue
- * or a child-raised concern). The decision, Coin movement (with partial deduction capping
- * so balance never goes below 0), and Hero Score thumb save in ONE atomic transaction
- * so they all succeed or all fail. Each case can only be decided once.
+ * Parent confirms the final decision on a Gummy Judge case.
+ * Stores each value ONCE (no duplicate originalDecision snapshot).
+ * Saves decision, Coin movement (capped so balance never goes below 0), and Hero Score thumb
+ * in ONE atomic transaction so they all succeed or all fail. Each case can only be decided once.
  */
 export async function decideJudgeCase(
   familyId: string,
@@ -4175,9 +4157,9 @@ export async function decideJudgeCase(
   coinPartial: boolean;
   heroChanged: boolean | null;
 }> {
-  const cleanReason = clampStr(input.decisionReason, 300);
-  if (!cleanReason) {
-    throw new LedgerValidationError('Please record a clear reason for this Judge decision.');
+  const cleanReply = clampStr(input.decisionReason, 300);
+  if (!cleanReply) {
+    throw new LedgerValidationError('Please write a reply before confirming.');
   }
   const actor = cleanAuthBy(input.decidedBy);
   const parentCase = isParentInitiatedCase(concern);
@@ -4185,62 +4167,32 @@ export async function decideJudgeCase(
   const includeCoins = adjustmentModeIncludesCoins(adjustmentMode);
   const includeHero = adjustmentModeIncludesHero(adjustmentMode);
 
-  const hasWarning =
-    typeof input.hasWarning === 'boolean'
-      ? input.hasWarning
-      : input.outcomeType === 'warning';
-  const cleanWarningText = hasWarning ? clampStr(input.warningText || cleanReason, 200) : '';
-
-  const rawRestMinutes =
-    typeof input.finalRestrictionMinutes === 'number' && Number.isFinite(input.finalRestrictionMinutes)
-      ? Math.max(0, Math.round(input.finalRestrictionMinutes))
-      : 0;
-  const hasPrivilegeRestriction =
-    typeof input.hasPrivilegeRestriction === 'boolean'
-      ? input.hasPrivilegeRestriction
-      : input.outcomeType === 'privilege_restriction' && rawRestMinutes > 0;
-  const restMinutes = hasPrivilegeRestriction ? clampInt(rawRestMinutes, 0, 43200) : 0;
-  const origRestMinutes = hasPrivilegeRestriction
-    ? clampInt(input.originalRestrictionMinutes ?? restMinutes, 0, 43200)
-    : 0;
-  const cleanPrivilegeDesc = hasPrivilegeRestriction
-    ? clampStr(input.privilegeDescription || '', 160)
-    : '';
-  if (hasPrivilegeRestriction && restMinutes <= 0) {
-    throw new LedgerValidationError('Enter a restriction duration of at least 1 minute, or untick privilege restriction.');
-  }
+  const hasWarning = Boolean(parentCase && input.hasWarning);
+  const cleanPrivilegeDesc = parentCase ? clampStr(input.privilegeDescription || '', 160) : '';
 
   let coinDirection: JudgeCoinDirection = parentCase ? 'deduct' : 'award';
   let requestedCoins = 0;
-  let cleanCoinReason = '';
   if (includeCoins) {
-    coinDirection =
-      input.coinDirection || (parentCase ? 'deduct' : 'award');
+    coinDirection = input.coinDirection || (parentCase ? 'deduct' : 'award');
     const rawCoins =
       input.requestedCoins !== undefined
         ? input.requestedCoins
         : coinDirection === 'deduct'
         ? input.finalFineCoins
         : input.compensationCoins;
-    requestedCoins = parseWholeCoinsStrict(rawCoins, coinDirection === 'deduct' ? 'Coin deduction' : 'Coin award');
-    cleanCoinReason = clampStr(input.coinReason || '', 200);
-    if (!cleanCoinReason) {
-      throw new LedgerValidationError('Please record a reason for the Coin adjustment.');
-    }
+    requestedCoins = parseWholeCoinsStrict(
+      rawCoins,
+      coinDirection === 'deduct' ? 'Coin deduction' : 'Coin award'
+    );
   }
 
-  let heroDirection: HeroThumbDirection = 'up';
-  let cleanHeroReason = '';
+  let heroDirection: HeroThumbDirection = parentCase ? 'down' : 'up';
   const heroDate =
     input.heroDate && /^\d{4}-\d{2}-\d{2}$/.test(input.heroDate)
       ? input.heroDate
       : todayIso();
   if (includeHero) {
     heroDirection = input.heroDirection === 'down' ? 'down' : 'up';
-    cleanHeroReason = clampStr(input.heroReason || '', 120);
-    if (!cleanHeroReason) {
-      throw new LedgerValidationError('Please record a reason for the Hero Score thumb.');
-    }
   }
 
   const concernRef = doc(db, 'families', familyId, 'concerns', concern.id);
@@ -4260,7 +4212,7 @@ export async function decideJudgeCase(
   try {
     return await runTransaction(db, async (tx) => {
       // ALL reads first (Firestore transaction requirement).
-      debugStep = `decideJudgeCase:reads(mode=${adjustmentMode},tx=${txId ? txId.slice(0, 6) : 'none'},hero=${heroEvId ? 'yes' : 'no'})`;
+      debugStep = `decideJudgeCase:reads(mode=${adjustmentMode})`;
       const concernSnap = await tx.get(concernRef);
       const childSnap = await tx.get(childRef);
       const txSnap = txRef ? await tx.get(txRef) : null;
@@ -4272,7 +4224,7 @@ export async function decideJudgeCase(
       const liveConcern = concernSnap.data() as Omit<FairnessConcern, 'id'>;
       if (liveConcern.status === 'resolved' || liveConcern.originalDecision) {
         throw new LedgerValidationError(
-          'This case has already been decided. Original decisions cannot be edited — use Record Correction or Amend.'
+          'This case has already been decided. Use Change decision to add a linked correction.'
         );
       }
       if ((txSnap && txSnap.exists()) || (heroSnap && heroSnap.exists())) {
@@ -4283,12 +4235,10 @@ export async function decideJudgeCase(
 
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
       const nowIso = new Date().toISOString();
-      const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
-      const linkedHeroEventIds = Array.isArray(liveConcern.linkedHeroEventIds)
-        ? [...liveConcern.linkedHeroEventIds]
-        : [];
-
+      const linkedTxIds: string[] = [];
+      const linkedHeroEventIds: string[] = [];
       const childPatch: Record<string, unknown> = {};
+
       let balanceAfter: number | null = null;
       let createdTxId: string | null = null;
       let actualCoins = 0;
@@ -4314,8 +4264,8 @@ export async function decideJudgeCase(
           childPatch.lastLedgerSeq = nextSeq;
 
           const txNote = coinPlan.partial
-            ? `${cleanCoinReason} (Requested ${requestedCoins}, deducted ${actualCoins} — capped at available balance)`
-            : cleanCoinReason;
+            ? `${cleanReply} (Requested ${requestedCoins}, deducted ${actualCoins} — capped at available balance)`
+            : cleanReply;
 
           tx.set(
             txRef,
@@ -4357,7 +4307,7 @@ export async function decideJudgeCase(
           ownerId,
           childId: child.id,
           direction: heroResult.direction,
-          reason: cleanHeroReason,
+          reason: clampStr(input.heroReason || cleanReply, 120),
           note: clampStr(`Judge case: ${liveConcern.title}`, 200),
           levelBefore: heroResult.levelBefore,
           thumbsBefore: heroResult.thumbsBefore,
@@ -4372,124 +4322,39 @@ export async function decideJudgeCase(
         });
       }
 
-      // Single atomic child update (all-or-nothing across Coins and Hero Score).
+      // Single atomic child update across Coins and Hero Score.
       if (Object.keys(childPatch).length > 0) {
         childPatch.updatedAt = serverTimestamp();
         tx.update(childRef, childPatch);
       }
 
-      const originalDecision: JudgeDecisionSnapshot = {
-        decidedAtIso: nowIso,
-        decidedBy: actor,
-        outcomeType: input.outcomeType,
-        adjustmentMode,
-        decisionReason: cleanReason,
-        hasWarning,
-        hasPrivilegeRestriction,
-      };
-      if (hasWarning && cleanWarningText) originalDecision.warningText = cleanWarningText;
-      if (hasPrivilegeRestriction) {
-        originalDecision.finalRestrictionMinutes = restMinutes;
-        if (cleanPrivilegeDesc) originalDecision.privilegeDescription = cleanPrivilegeDesc;
-      }
-      if (includeCoins) {
-        originalDecision.coinDirection = coinDirection;
-        originalDecision.requestedCoins = requestedCoins;
-        originalDecision.actualCoins = actualCoins;
-        originalDecision.coinPartial = coinPartial;
-        originalDecision.coinReason = cleanCoinReason;
-        if (createdTxId) originalDecision.coinTxId = createdTxId;
-      }
-      if (includeHero && heroResult && heroEvId) {
-        originalDecision.heroDirection = heroResult.direction;
-        originalDecision.heroReason = cleanHeroReason;
-        originalDecision.heroEventId = heroEvId;
-        originalDecision.heroLevelBefore = heroResult.levelBefore;
-        originalDecision.heroThumbsBefore = heroResult.thumbsBefore;
-        originalDecision.heroLevelAfter = heroResult.levelAfter;
-        originalDecision.heroThumbsAfter = heroResult.thumbsAfter;
-        originalDecision.heroChanged = heroResult.changed;
-      }
-
-      const summaryParts = [
-        `Decision: ${getJudgeOutcomeLabel(input.outcomeType)}`,
-        getJudgeAdjustmentModeLabel(adjustmentMode),
-      ];
-      if (includeCoins) {
-        if (coinDirection === 'deduct') {
-          summaryParts.push(
-            coinPartial
-              ? `Coins -${actualCoins} (requested ${requestedCoins}, capped at balance)`
-              : `Coins -${actualCoins}`
-          );
-        } else {
-          summaryParts.push(`Coins +${actualCoins}`);
-        }
-      }
-      if (includeHero && heroResult) {
-        summaryParts.push(
-          heroResult.changed
-            ? `Hero ${heroResult.direction === 'up' ? 'thumbs up' : 'thumbs down'} (L${heroResult.levelBefore} ${heroResult.thumbsBefore}/4 → L${heroResult.levelAfter} ${heroResult.thumbsAfter}/4)`
-            : `Hero ${heroResult.direction === 'up' ? 'thumbs up' : 'thumbs down'} (at limit, unchanged)`
-        );
-      }
-      if (hasWarning) {
-        summaryParts.push('Warning recorded');
-      }
-      if (hasPrivilegeRestriction && restMinutes > 0) {
-        summaryParts.push(
-          `Privilege record ${restMinutes} min${cleanPrivilegeDesc ? ` (${clampStr(cleanPrivilegeDesc, 60)})` : ''}`
-        );
-      }
-
-      const nextAudit = appendJudgeAudit(liveConcern.auditTrail, {
-        atIso: nowIso,
-        actor,
-        action: 'decided',
-        outcomeType: input.outcomeType,
-        summary: clampStr(`${summaryParts.join(' · ')} — ${cleanReason}`, 240),
-        txId: createdTxId || undefined,
-      });
-
+      // Lean, single-source-of-truth decision payload (no duplicate snapshot!).
       const updatePayload: Record<string, unknown> = {
         status: 'resolved',
-        outcomeType: input.outcomeType,
-        adjustmentMode,
-        hasWarning,
-        warningText: cleanWarningText,
-        hasPrivilegeRestriction,
-        decisionReason: cleanReason,
-        resolutionNote: cleanReason,
+        resolutionNote: cleanReply,
         decidedBy: actor,
         decidedAtIso: nowIso,
-        originalDecision,
-        originalFineCoins: includeCoins && coinDirection === 'deduct' ? requestedCoins : 0,
-        finalFineCoins: includeCoins && coinDirection === 'deduct' ? actualCoins : 0,
-        compensationCoins: includeCoins && coinDirection === 'award' ? actualCoins : 0,
-        originalRestrictionMinutes: origRestMinutes,
-        finalRestrictionMinutes: restMinutes,
-        privilegeDescription: cleanPrivilegeDesc,
-        linkedTxIds: linkedTxIds.slice(-20),
-        linkedHeroEventIds: linkedHeroEventIds.slice(-20),
-        auditTrail: nextAudit,
         updatedAt: serverTimestamp(),
       };
+      if (hasWarning) updatePayload.hasWarning = true;
+      if (cleanPrivilegeDesc) updatePayload.privilegeDescription = cleanPrivilegeDesc;
       if (includeCoins) {
         updatePayload.coinDirection = coinDirection;
         updatePayload.requestedCoins = requestedCoins;
         updatePayload.actualCoins = actualCoins;
-        updatePayload.coinPartial = coinPartial;
-        updatePayload.coinReason = cleanCoinReason;
-        if (createdTxId) updatePayload.coinTxId = createdTxId;
+        if (createdTxId) {
+          updatePayload.coinTxId = createdTxId;
+          updatePayload.linkedTxIds = linkedTxIds;
+        }
       }
       if (includeHero && heroResult && heroEvId) {
         updatePayload.heroDirection = heroResult.direction;
-        updatePayload.heroReason = cleanHeroReason;
         updatePayload.heroEventId = heroEvId;
         updatePayload.heroChanged = heroResult.changed;
+        updatePayload.linkedHeroEventIds = linkedHeroEventIds;
       }
 
-      debugStep = `decideJudgeCase:commit(mode=${adjustmentMode},tx=${createdTxId ? `${coinDirection}:${createdTxId.slice(0, 6)}` : 'none'},hero=${heroEvId ? `${heroDirection}:${heroResult?.changed ? 'chg' : 'lim'}` : 'none'},childKeys=${Object.keys(childPatch).sort().join(',')},concernKeys=${Object.keys(updatePayload).sort().join(',')})`;
+      debugStep = `decideJudgeCase:commit(mode=${adjustmentMode})`;
       tx.update(concernRef, updatePayload);
       return {
         txId: createdTxId,
@@ -4553,19 +4418,16 @@ export async function correctJudgeDecision(
 }> {
   const cleanReason = clampStr(input.reason, 240);
   if (!cleanReason) {
-    throw new LedgerValidationError('Please record a clear reason for this correction.');
+    throw new LedgerValidationError('Please write what changed before confirming.');
   }
   const wantCoins = Boolean(input.correctCoins && input.targetTxId);
   const wantHero = Boolean(input.correctHero && input.targetHeroEventId);
-  if (!wantCoins && !wantHero) {
-    throw new LedgerValidationError('Select Coins and/or Hero Score to record a correction.');
-  }
   if (
     wantCoins &&
     input.requestedCoins !== undefined &&
     (!Number.isInteger(input.requestedCoins) || input.requestedCoins < 1 || input.requestedCoins > 100000)
   ) {
-    throw new LedgerValidationError('Enter a whole-number Coin correction amount of at least 1.');
+    throw new LedgerValidationError('Enter a whole-number Coin amount of at least 1.');
   }
 
   const actor = cleanAuthBy(input.decidedBy);
@@ -4632,7 +4494,7 @@ export async function correctJudgeDecision(
       }
       const liveConcern = concernSnap.data() as Omit<FairnessConcern, 'id'>;
       if (liveConcern.status !== 'resolved') {
-        throw new LedgerValidationError('Only decided Judge cases can have corrections recorded.');
+        throw new LedgerValidationError('Only confirmed Judge cases can have corrections recorded.');
       }
 
       const correctedTxIds = Array.isArray(liveConcern.correctedTxIds)
@@ -4672,7 +4534,6 @@ export async function correctJudgeDecision(
           childId: string;
           amountCoins: number;
           type: TransactionType;
-          title?: string;
         };
         if (origTx.childId !== child.id) {
           throw new LedgerValidationError('Original Coin transaction does not belong to this child.');
@@ -4699,8 +4560,10 @@ export async function correctJudgeDecision(
           const transition = computeBalanceTransition(liveChild.coinBalance, coinPlan.deltaCoins);
           const nextSeq = nextLedgerSequence(liveChild.lastLedgerSeq);
 
-          const isExactFullReversal = Math.abs(coinPlan.deltaCoins) === absOrig && coinPlan.deltaCoins === -origTx.amountCoins;
-          const isPartialRefundOfDeduction = isReversingDeduction && coinPlan.deltaCoins > 0 && coinPlan.deltaCoins < absOrig;
+          const isExactFullReversal =
+            Math.abs(coinPlan.deltaCoins) === absOrig && coinPlan.deltaCoins === -origTx.amountCoins;
+          const isPartialRefundOfDeduction =
+            isReversingDeduction && coinPlan.deltaCoins > 0 && coinPlan.deltaCoins < absOrig;
 
           const targetCorrTxId =
             isExactFullReversal && fullRevTxId
@@ -4830,8 +4693,8 @@ export async function correctJudgeDecision(
         tx.update(childRef, childPatch);
       }
 
-      const kind: 'coins' | 'hero' | 'both' =
-        wantCoins && wantHero ? 'both' : wantCoins ? 'coins' : 'hero';
+      const kind: 'coins' | 'hero' | 'both' | 'note' =
+        wantCoins && wantHero ? 'both' : wantCoins ? 'coins' : wantHero ? 'hero' : 'note';
       const corrEntry = appendJudgeCorrection(liveConcern.corrections, {
         id: makeId('jcorr'),
         atIso: nowIso,
@@ -4856,45 +4719,25 @@ export async function correctJudgeDecision(
         note: heroNoteText ? clampStr(heroNoteText, 200) : undefined,
       });
 
-      const summaryParts: string[] = [];
-      if (wantCoins) {
-        const sign = corrCoinDirection === 'award' ? '+' : '-';
-        summaryParts.push(
-          coinPartial
-            ? `Coins ${sign}${actualCoins} (requested ${requestedCoins}, capped at balance)`
-            : `Coins ${sign}${actualCoins}`
-        );
-      }
-      if (wantHero) {
-        if (heroOutcome === 'note_only') {
-          summaryParts.push('Hero correction note only (original had no effect at limit)');
-        } else {
-          summaryParts.push(
-            `Hero opposite thumb (${heroCorrDirection === 'up' ? 'up' : 'down'}${
-              heroCorrChanged ? '' : ', at limit unchanged'
-            })`
-          );
-        }
-      }
-
-      const nextAudit = appendJudgeAudit(liveConcern.auditTrail, {
-        atIso: nowIso,
-        actor,
-        action: 'corrected',
-        summary: clampStr(`Correction: ${summaryParts.join(' · ')} — ${cleanReason}`, 240),
-        txId: createdCoinTxId || undefined,
-      });
-
-      debugStep = `correctJudgeDecision:commit(coinTx=${createdCoinTxId ? createdCoinTxId.slice(0, 8) : 'none'},heroOut=${heroOutcome || 'none'},childKeys=${Object.keys(childPatch).sort().join(',')})`;
-      tx.update(concernRef, {
-        linkedTxIds: linkedTxIds.slice(-20),
-        linkedHeroEventIds: linkedHeroEventIds.slice(-20),
-        correctedTxIds: correctedTxIds.slice(-20),
-        correctedHeroEventIds: correctedHeroEventIds.slice(-20),
+      const concernUpdate: Record<string, unknown> = {
         corrections: corrEntry,
-        auditTrail: nextAudit,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (linkedTxIds.length > 0 || Array.isArray(liveConcern.linkedTxIds)) {
+        concernUpdate.linkedTxIds = linkedTxIds.slice(-20);
+      }
+      if (linkedHeroEventIds.length > 0 || Array.isArray(liveConcern.linkedHeroEventIds)) {
+        concernUpdate.linkedHeroEventIds = linkedHeroEventIds.slice(-20);
+      }
+      if (correctedTxIds.length > 0 || Array.isArray(liveConcern.correctedTxIds)) {
+        concernUpdate.correctedTxIds = correctedTxIds.slice(-20);
+      }
+      if (correctedHeroEventIds.length > 0 || Array.isArray(liveConcern.correctedHeroEventIds)) {
+        concernUpdate.correctedHeroEventIds = correctedHeroEventIds.slice(-20);
+      }
+
+      debugStep = `correctJudgeDecision:commit(kind=${kind})`;
+      tx.update(concernRef, concernUpdate);
 
       return {
         coinTxId: createdCoinTxId,

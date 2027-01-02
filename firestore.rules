@@ -444,117 +444,46 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidJudgeDecisionSnapshot(snap) {
-      return snap is map
-        && snap.keys().hasAll(['decidedAtIso', 'decidedBy', 'outcomeType', 'adjustmentMode', 'decisionReason', 'hasWarning', 'hasPrivilegeRestriction'])
-        && snap.keys().hasOnly([
-          'decidedAtIso', 'decidedBy', 'outcomeType', 'adjustmentMode', 'decisionReason',
-          'hasWarning', 'warningText', 'hasPrivilegeRestriction', 'privilegeDescription', 'finalRestrictionMinutes',
-          'coinDirection', 'requestedCoins', 'actualCoins', 'coinPartial', 'coinReason', 'coinTxId',
-          'heroDirection', 'heroReason', 'heroEventId',
-          'heroLevelBefore', 'heroThumbsBefore', 'heroLevelAfter', 'heroThumbsAfter', 'heroChanged'
-        ])
-        && snap.decidedAtIso is string && snap.decidedAtIso.size() <= 40
-        && snap.decidedBy is string && snap.decidedBy.size() <= 80
-        && snap.outcomeType in [
-          'warning', 'coin_deduction', 'privilege_restriction', 'no_consequence',
-          'apology', 'explanation', 'makeup_activity', 'reschedule',
-          'coin_compensation', 'privilege_treat', 'family_time', 'declined_with_explanation'
-        ]
-        && snap.adjustmentMode in ['coins_only', 'hero_only', 'both', 'neither']
-        && snap.decisionReason is string && snap.decisionReason.size() >= 1 && snap.decisionReason.size() <= 300
-        && snap.hasWarning is bool
-        && (!('warningText' in snap) || (snap.warningText is string && snap.warningText.size() <= 200))
-        && snap.hasPrivilegeRestriction is bool
-        && (!('privilegeDescription' in snap) || (snap.privilegeDescription is string && snap.privilegeDescription.size() <= 160))
-        && (!('finalRestrictionMinutes' in snap) || isValidIntRange(snap.finalRestrictionMinutes, 0, 43200))
-        && (!('coinDirection' in snap) || snap.coinDirection in ['award', 'deduct'])
-        && (!('requestedCoins' in snap) || isValidIntRange(snap.requestedCoins, 0, 100000))
-        && (!('actualCoins' in snap) || isValidIntRange(snap.actualCoins, 0, 100000))
-        && (!('coinPartial' in snap) || snap.coinPartial is bool)
-        && (!('coinReason' in snap) || (snap.coinReason is string && snap.coinReason.size() <= 200))
-        && (!('coinTxId' in snap) || isValidOptionalId(snap.coinTxId))
-        && (!('heroDirection' in snap) || snap.heroDirection in ['up', 'down'])
-        && (!('heroReason' in snap) || (snap.heroReason is string && snap.heroReason.size() <= 120))
-        && (!('heroEventId' in snap) || isValidOptionalId(snap.heroEventId))
-        && (!('heroLevelBefore' in snap) || isValidIntRange(snap.heroLevelBefore, 1, 5))
-        && (!('heroThumbsBefore' in snap) || isValidIntRange(snap.heroThumbsBefore, 0, 4))
-        && (!('heroLevelAfter' in snap) || isValidIntRange(snap.heroLevelAfter, 1, 5))
-        && (!('heroThumbsAfter' in snap) || isValidIntRange(snap.heroThumbsAfter, 0, 4))
-        && (!('heroChanged' in snap) || snap.heroChanged is bool);
-    }
-
     function isValidConcern(data) {
-      return data.keys().hasAll(['ownerId', 'childId', 'kind', 'title', 'details', 'status', 'resolutionNote', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll(['ownerId', 'childId', 'title', 'details', 'status', 'resolutionNote', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
+          // Simplified Judge fields (stored once; no duplicate snapshot)
           'ownerId', 'childId', 'initiatedBy', 'kind', 'title', 'details', 'issueDate',
           'raisedBy', 'relatedCommitmentId', 'status', 'childResponse', 'childRespondedAtIso',
-          'resolutionNote', 'outcomeType', 'adjustmentMode', 'hasWarning', 'warningText',
-          'hasPrivilegeRestriction', 'coinDirection', 'requestedCoins', 'actualCoins',
-          'coinPartial', 'coinReason', 'coinTxId', 'heroDirection', 'heroReason',
-          'heroEventId', 'heroChanged', 'originalDecision',
+          'proposedWarning', 'proposedCoins', 'proposedThumbDown', 'proposedPrivilege',
+          'resolutionNote', 'hasWarning', 'privilegeDescription',
+          'coinDirection', 'requestedCoins', 'actualCoins', 'coinTxId',
+          'heroDirection', 'heroEventId', 'heroChanged', 'decidedBy', 'decidedAtIso',
+          'linkedTxIds', 'linkedHeroEventIds', 'correctedTxIds', 'correctedHeroEventIds',
+          'corrections', 'createdAt', 'updatedAt',
+          // Legacy read/correction compatibility keys (no longer written on new cases)
+          'outcomeType', 'adjustmentMode', 'warningText', 'hasPrivilegeRestriction',
+          'coinPartial', 'coinReason', 'heroReason', 'originalDecision',
           'originalFineCoins', 'suggestedFineCoins', 'finalFineCoins',
           'originalRestrictionMinutes', 'suggestedRestrictionMinutes', 'finalRestrictionMinutes',
-          'privilegeDescription', 'goodnessScoreAtDecision', 'goodnessReductionPercent',
-          'compensationCoins', 'decisionReason', 'decidedBy', 'decidedAtIso',
-          'linkedTxIds', 'linkedHeroEventIds', 'correctedTxIds', 'correctedHeroEventIds',
-          'corrections', 'auditTrail', 'createdAt', 'updatedAt'
+          'goodnessScoreAtDecision', 'goodnessReductionPercent', 'compensationCoins',
+          'decisionReason', 'auditTrail'
         ])
         && isOwnerField(data)
         && isValidId(data.childId)
-        && (!('initiatedBy' in data) || data.initiatedBy in ['parent', 'child'])
-        && data.kind in [
-          'Broken Family Promise', 'Missed Activity', 'Unfairness', 'Parent Lost Temper',
-          'Parent Issue', 'Broken Promise', 'Accountability', 'Consequence'
-        ]
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
         && data.details is string && data.details.size() <= 400
-        && (!('issueDate' in data) || isValidOptionalDateStr(data.issueDate))
-        && (!('raisedBy' in data) || (data.raisedBy is string && data.raisedBy.size() <= 80))
-        && (!('relatedCommitmentId' in data) || isValidOptionalId(data.relatedCommitmentId))
         && data.status in ['open', 'child_responded', 'heard', 'resolved']
-        && (!('childResponse' in data) || (data.childResponse is string && data.childResponse.size() <= 400))
-        && (!('childRespondedAtIso' in data) || (data.childRespondedAtIso is string && data.childRespondedAtIso.size() <= 40))
         && data.resolutionNote is string && data.resolutionNote.size() <= 300
-        && (!('outcomeType' in data) || data.outcomeType in [
-          'warning', 'coin_deduction', 'privilege_restriction', 'no_consequence',
-          'apology', 'explanation', 'makeup_activity', 'reschedule',
-          'coin_compensation', 'privilege_treat', 'family_time', 'declined_with_explanation'
-        ])
-        && (!('adjustmentMode' in data) || data.adjustmentMode in ['coins_only', 'hero_only', 'both', 'neither'])
-        && (!('hasWarning' in data) || data.hasWarning is bool)
-        && (!('warningText' in data) || (data.warningText is string && data.warningText.size() <= 200))
-        && (!('hasPrivilegeRestriction' in data) || data.hasPrivilegeRestriction is bool)
+        && (!('initiatedBy' in data) || data.initiatedBy in ['parent', 'child'])
+        && (!('proposedCoins' in data) || isValidIntRange(data.proposedCoins, 0, 100000))
+        && (!('proposedPrivilege' in data) || (data.proposedPrivilege is string && data.proposedPrivilege.size() <= 160))
+        && (!('childResponse' in data) || (data.childResponse is string && data.childResponse.size() <= 400))
+        && (!('privilegeDescription' in data) || (data.privilegeDescription is string && data.privilegeDescription.size() <= 160))
         && (!('coinDirection' in data) || data.coinDirection in ['award', 'deduct'])
         && (!('requestedCoins' in data) || isValidIntRange(data.requestedCoins, 0, 100000))
         && (!('actualCoins' in data) || isValidIntRange(data.actualCoins, 0, 100000))
-        && (!('coinPartial' in data) || data.coinPartial is bool)
-        && (!('coinReason' in data) || (data.coinReason is string && data.coinReason.size() <= 200))
-        && (!('coinTxId' in data) || isValidOptionalId(data.coinTxId))
         && (!('heroDirection' in data) || data.heroDirection in ['up', 'down'])
-        && (!('heroReason' in data) || (data.heroReason is string && data.heroReason.size() <= 120))
-        && (!('heroEventId' in data) || isValidOptionalId(data.heroEventId))
-        && (!('heroChanged' in data) || data.heroChanged is bool)
-        && (!('originalDecision' in data) || isValidJudgeDecisionSnapshot(data.originalDecision))
-        && (!('originalFineCoins' in data) || isValidIntRange(data.originalFineCoins, 0, 100000))
-        && (!('suggestedFineCoins' in data) || isValidIntRange(data.suggestedFineCoins, 0, 100000))
-        && (!('finalFineCoins' in data) || isValidIntRange(data.finalFineCoins, 0, 100000))
-        && (!('originalRestrictionMinutes' in data) || isValidIntRange(data.originalRestrictionMinutes, 0, 43200))
-        && (!('suggestedRestrictionMinutes' in data) || isValidIntRange(data.suggestedRestrictionMinutes, 0, 43200))
-        && (!('finalRestrictionMinutes' in data) || isValidIntRange(data.finalRestrictionMinutes, 0, 43200))
-        && (!('privilegeDescription' in data) || (data.privilegeDescription is string && data.privilegeDescription.size() <= 160))
-        && (!('goodnessScoreAtDecision' in data) || isValidIntRange(data.goodnessScoreAtDecision, 50, 100))
-        && (!('goodnessReductionPercent' in data) || isValidIntRange(data.goodnessReductionPercent, 0, 50))
-        && (!('compensationCoins' in data) || isValidIntRange(data.compensationCoins, 0, 100000))
-        && (!('decisionReason' in data) || (data.decisionReason is string && data.decisionReason.size() <= 300))
-        && (!('decidedBy' in data) || (data.decidedBy is string && data.decidedBy.size() <= 80))
-        && (!('decidedAtIso' in data) || (data.decidedAtIso is string && data.decidedAtIso.size() <= 40))
         && (!('linkedTxIds' in data) || (data.linkedTxIds is list && data.linkedTxIds.size() <= 20))
         && (!('linkedHeroEventIds' in data) || (data.linkedHeroEventIds is list && data.linkedHeroEventIds.size() <= 20))
         && (!('correctedTxIds' in data) || (data.correctedTxIds is list && data.correctedTxIds.size() <= 20))
         && (!('correctedHeroEventIds' in data) || (data.correctedHeroEventIds is list && data.correctedHeroEventIds.size() <= 20))
         && (!('corrections' in data) || (data.corrections is list && data.corrections.size() <= 20))
-        && (!('auditTrail' in data) || (data.auditTrail is list && data.auditTrail.size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1025,56 +954,28 @@ service cloud.firestore {
           && incoming().ownerId == existing().ownerId
           && incoming().childId == existing().childId
           && incoming().createdAt == existing().createdAt
-          && (!('initiatedBy' in existing()) || incoming().initiatedBy == existing().initiatedBy)
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
-          // Preserve immutable originalDecision snapshot once written
-          && (!('originalDecision' in existing()) || (
-            'originalDecision' in incoming()
-            && incoming().originalDecision == existing().originalDecision
-          ))
-          // Preserve append-only audit trail (cannot shrink unless capped at 20)
-          && (!('auditTrail' in existing()) || (
-            'auditTrail' in incoming()
-            && (incoming().auditTrail.size() >= existing().auditTrail.size() || existing().auditTrail.size() == 20)
-          ))
-          // Preserve append-only corrections and corrected IDs (cannot shrink unless capped at 20)
-          && (!('corrections' in existing()) || (
-            'corrections' in incoming()
-            && (incoming().corrections.size() >= existing().corrections.size() || existing().corrections.size() == 20)
-          ))
-          && (!('correctedTxIds' in existing()) || (
-            'correctedTxIds' in incoming()
-            && (incoming().correctedTxIds.size() >= existing().correctedTxIds.size() || existing().correctedTxIds.size() == 20)
-          ))
-          && (!('correctedHeroEventIds' in existing()) || (
-            'correctedHeroEventIds' in incoming()
-            && (incoming().correctedHeroEventIds.size() >= existing().correctedHeroEventIds.size() || existing().correctedHeroEventIds.size() == 20)
-          ))
           && (
-            // Action: Child submits response on an open parent-raised issue
+            // Open case: child reply, mark heard, or confirm final decision (immutable once status == 'resolved')
             (existing().status != 'resolved'
-              && incoming().status == 'child_responded'
-              && incoming().diff(existing()).affectedKeys().hasOnly(['childResponse', 'childRespondedAtIso', 'status', 'auditTrail', 'updatedAt']))
-            // Action: Parent updates status / resolution note
-            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolutionNote', 'auditTrail', 'updatedAt'])
-            // Action: Parent records a one-time linked Coin / Hero correction (original decision stays untouched)
-            || incoming().diff(existing()).affectedKeys().hasOnly([
-              'linkedTxIds', 'linkedHeroEventIds', 'correctedTxIds',
-              'correctedHeroEventIds', 'corrections', 'auditTrail', 'updatedAt'
-            ])
-            // Action: Parent makes final Judge decision or amends warnings/restrictions/notes (preserving originalDecision & audit trail)
-            || incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'outcomeType', 'adjustmentMode', 'hasWarning', 'warningText',
-              'hasPrivilegeRestriction', 'coinDirection', 'requestedCoins', 'actualCoins',
-              'coinPartial', 'coinReason', 'coinTxId', 'heroDirection', 'heroReason',
-              'heroEventId', 'heroChanged', 'originalDecision',
-              'decisionReason', 'resolutionNote', 'decidedBy', 'decidedAtIso',
-              'originalFineCoins', 'suggestedFineCoins', 'finalFineCoins',
-              'originalRestrictionMinutes', 'suggestedRestrictionMinutes', 'finalRestrictionMinutes',
-              'privilegeDescription', 'goodnessScoreAtDecision', 'goodnessReductionPercent',
-              'compensationCoins', 'linkedTxIds', 'linkedHeroEventIds', 'auditTrail', 'updatedAt'
-            ])
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'childResponse', 'childRespondedAtIso', 'resolutionNote',
+                'hasWarning', 'privilegeDescription',
+                'coinDirection', 'requestedCoins', 'actualCoins', 'coinTxId',
+                'heroDirection', 'heroEventId', 'heroChanged',
+                'decidedBy', 'decidedAtIso',
+                'linkedTxIds', 'linkedHeroEventIds', 'auditTrail', 'updatedAt'
+              ]))
+            // Confirmed case: NEVER edit the original decision; only append linked corrections
+            || (existing().status == 'resolved'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'linkedTxIds', 'linkedHeroEventIds', 'correctedTxIds',
+                'correctedHeroEventIds', 'corrections', 'updatedAt'
+              ])
+              && (!('corrections' in existing()) || incoming().corrections.size() >= existing().corrections.size() || existing().corrections.size() == 20)
+              && (!('correctedTxIds' in existing()) || incoming().correctedTxIds.size() >= existing().correctedTxIds.size() || existing().correctedTxIds.size() == 20)
+              && (!('correctedHeroEventIds' in existing()) || incoming().correctedHeroEventIds.size() >= existing().correctedHeroEventIds.size() || existing().correctedHeroEventIds.size() == 20))
           );
         allow delete: if false;
       }

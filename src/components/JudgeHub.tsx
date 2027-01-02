@@ -11,10 +11,8 @@ import { formatShortDate } from '../lib/dates';
 import { getHeroShopDiscountCoins, getHeroState, HERO_LEVEL_NAMES } from '../lib/heroScore';
 import {
   canChildDisputeCommitment,
-  CHILD_CONCERN_KINDS,
   formatRestrictionDuration,
   getCommitmentStatusLabel,
-  getJudgeAdjustmentModeLabel,
   getJudgeOutcomeLabel,
   isCommitmentCompleted,
   isParentInitiatedCase,
@@ -22,7 +20,6 @@ import {
 import {
   ChildProfile,
   Commitment,
-  ConcernKind,
   FairnessConcern,
   HeroEvent,
   HeroShopDiscounts,
@@ -58,9 +55,8 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
   onNotice,
 }) => {
   const [section, setSection] = useState<JudgeSection>('commitments');
-  const [kind, setKind] = useState<ConcernKind>('Broken Family Promise');
-  const [title, setTitle] = useState('');
   const [details, setDetails] = useState('');
+  const [showHistory, setShowHistory] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,12 +78,21 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
     () => concerns.filter((c) => c.childId === child.id),
     [concerns, child.id]
   );
-  const parentRaisedIssues = useMemo(
-    () => childCases.filter((c) => isParentInitiatedCase(c)),
+  const openParentIssues = useMemo(
+    () => childCases.filter((c) => isParentInitiatedCase(c) && c.status !== 'resolved'),
     [childCases]
   );
-  const childRaisedConcerns = useMemo(
-    () => childCases.filter((c) => !isParentInitiatedCase(c)),
+  const openChildConcerns = useMemo(
+    () => childCases.filter((c) => !isParentInitiatedCase(c) && c.status !== 'resolved'),
+    [childCases]
+  );
+  const historyCases = useMemo(
+    () =>
+      childCases
+        .filter((c) => c.status === 'resolved')
+        .sort((a, b) =>
+          (b.decidedAtIso || b.issueDate || '').localeCompare(a.decidedAtIso || a.issueDate || '')
+        ),
     [childCases]
   );
   const childHeroEvents = useMemo(
@@ -95,7 +100,7 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
     [heroEvents, child.id]
   );
 
-  const openParentIssuesCount = parentRaisedIssues.filter((c) => c.status !== 'resolved').length;
+  const openParentIssuesCount = openParentIssues.length;
 
   const formatIsoMoment = (iso?: string) => {
     if (!iso) return '';
@@ -109,22 +114,30 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
     });
   };
 
+  const formatProposalText = (c: FairnessConcern): string => {
+    if (c.proposedWarning) return 'Warning only';
+    const items: string[] = [];
+    if (typeof c.proposedCoins === 'number' && c.proposedCoins > 0) {
+      items.push(`Lose ${c.proposedCoins} ${currencyName}`);
+    }
+    if (c.proposedThumbDown) items.push('1 thumbs down');
+    if (c.proposedPrivilege?.trim()) items.push(`Lose privilege: ${c.proposedPrivilege.trim()}`);
+    return items.join(' · ');
+  };
+
   const handleRaiseConcern = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (readOnlyPreview || !title.trim() || !details.trim()) return;
+    if (readOnlyPreview || !details.trim()) return;
     setBusyKey('raise-concern');
     setError(null);
     try {
       await createConcern(familyId, ownerId, {
         childId: child.id,
-        kind,
-        title,
         details,
         raisedBy: child.name,
       });
-      setTitle('');
       setDetails('');
-      onNotice('The Gummy Judge recorded your concern respectfully.');
+      onNotice('Shared with the Gummy Judge.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record concern.');
     } finally {
@@ -383,56 +396,46 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
         </section>
       )}
 
-      {/* Judge Cases & Raise a Concern */}
+      {/* Simplified Judge Cases & Raise a Concern */}
       {section === 'concerns' && (
         <div className="space-y-6">
-          {/* Issues raised by parents where child can read and respond */}
-          {parentRaisedIssues.length > 0 && (
+          {openParentIssues.length > 0 && (
             <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6 space-y-4">
               <div>
                 <h2 className="font-display text-xl font-semibold text-[#1F2320]">
                   Issues raised by a parent
                 </h2>
                 <p className="text-xs text-[#5B615C] mt-0.5">
-                  Read what happened and share your side of the story before a parent records the final decision.
+                  Nothing has been applied yet. You can reply calmly below.
                 </p>
               </div>
               <ul className="divide-y divide-[#E5E1D8]">
-                {parentRaisedIssues.map((c) => {
+                {openParentIssues.map((c) => {
                   const draft = responseDrafts[c.id] ?? c.childResponse ?? '';
+                  const proposalText = formatProposalText(c);
                   return (
                     <li key={c.id} className="py-4 space-y-2.5">
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <p className="text-sm font-semibold text-[#1F2320]">{c.title}</p>
-                        <span
-                          className={`text-xs font-medium ${
-                            c.status === 'resolved'
-                              ? 'text-[#1B6F50]'
-                              : c.status === 'child_responded'
-                              ? 'text-[#3C4D7E]'
-                              : 'text-[#9F6313]'
-                          }`}
-                        >
-                          {c.status === 'resolved'
-                            ? 'Decided'
-                            : c.status === 'child_responded'
-                            ? 'Response shared'
-                            : 'Waiting for your response'}
+                        <p className="text-xs text-[#5B615C] tabular-nums">
+                          Raised by {c.raisedBy || 'Parent'}
+                          {c.issueDate ? ` · ${formatShortDate(c.issueDate)}` : ''}
+                        </p>
+                        <span className="text-xs font-medium text-[#9F6313]">
+                          {c.status === 'child_responded' ? 'Reply sent' : 'Waiting for reply'}
                         </span>
                       </div>
-                      <p className="text-xs text-[#5B615C] tabular-nums">
-                        Raised by {c.raisedBy || 'Parent'}
-                        {c.issueDate ? ` · ${formatShortDate(c.issueDate)}` : ''}
-                      </p>
                       <p className="text-sm text-[#1F2320]">{c.details}</p>
-
-                      {c.childResponse && (
-                        <div className="px-3 py-2 rounded-lg bg-[#F9F8F5] border border-[#E5E1D8] text-xs text-[#1F2320]">
-                          <span className="font-semibold">Your response:</span> {c.childResponse}
-                        </div>
+                      {proposalText && (
+                        <p className="text-xs text-[#5B615C]">
+                          Proposed (not applied yet): <strong>{proposalText}</strong>
+                        </p>
                       )}
-
-                      {c.status !== 'resolved' && !readOnlyPreview && (
+                      {c.childResponse && (
+                        <p className="px-3 py-2 rounded-lg bg-[#F9F8F5] border border-[#E5E1D8] text-xs text-[#1F2320]">
+                          <strong>Your reply:</strong> {c.childResponse}
+                        </p>
+                      )}
+                      {!readOnlyPreview && (
                         <div className="space-y-2 pt-1">
                           <textarea
                             rows={2}
@@ -441,7 +444,7 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                             onChange={(e) =>
                               setResponseDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))
                             }
-                            placeholder="Share your side of the story calmly..."
+                            placeholder="Write your reply..."
                             className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-xs focus:outline-none focus:border-[#3C4D7E]"
                           />
                           <button
@@ -453,126 +456,10 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                             {busyKey === `resp-${c.id}`
                               ? 'Sending...'
                               : c.childResponse
-                              ? 'Update my response'
-                              : 'Submit my response'}
+                              ? 'Update reply'
+                              : 'Send reply'}
                           </button>
                         </div>
-                      )}
-
-                      {c.status === 'resolved' && (() => {
-                        const orig = c.originalDecision;
-                        const coinDir = orig?.coinDirection || c.coinDirection;
-                        const reqCoins = orig?.requestedCoins ?? c.requestedCoins;
-                        const actCoins = orig?.actualCoins ?? c.actualCoins;
-                        const isPartial = Boolean(orig?.coinPartial ?? c.coinPartial);
-                        const heroDir = orig?.heroDirection || c.heroDirection;
-                        const showWarning = Boolean(c.hasWarning || orig?.hasWarning);
-                        const showRest = Boolean(
-                          c.hasPrivilegeRestriction ||
-                          orig?.hasPrivilegeRestriction ||
-                          (c.finalRestrictionMinutes || 0) > 0
-                        );
-                        const corrList = Array.isArray(c.corrections) ? c.corrections : [];
-                        return (
-                          <div className="p-3.5 rounded-xl bg-[#F9F8F5] border border-[#E5E1D8] space-y-1 text-xs">
-                            <p className="font-semibold text-[#1F2320]">
-                              Decision: {getJudgeOutcomeLabel(c.outcomeType)}
-                              {c.adjustmentMode ? ` · ${getJudgeAdjustmentModeLabel(c.adjustmentMode)}` : ''}
-                              {c.decidedBy ? ` (by ${c.decidedBy})` : ''}
-                            </p>
-                            {coinDir && typeof actCoins === 'number' && (
-                              <p
-                                className={`tabular-nums ${
-                                  coinDir === 'award' ? 'text-[#1B6F50]' : 'text-[#B8424D]'
-                                }`}
-                              >
-                                {coinDir === 'award' ? 'Awarded' : 'Deducted'} {actCoins} {currencyName}
-                                {isPartial && typeof reqCoins === 'number'
-                                  ? ` (requested ${reqCoins}; took only what was available)`
-                                  : ''}
-                                {(orig?.coinReason || c.coinReason)
-                                  ? ` — ${orig?.coinReason || c.coinReason}`
-                                  : ''}
-                              </p>
-                            )}
-                            {!coinDir && c.outcomeType === 'coin_deduction' && typeof c.finalFineCoins === 'number' && (
-                              <p className="text-[#B8424D] tabular-nums">
-                                Deducted {c.finalFineCoins} {currencyName}
-                                {typeof c.suggestedFineCoins === 'number' &&
-                                typeof c.originalFineCoins === 'number' &&
-                                c.originalFineCoins !== c.finalFineCoins
-                                  ? ` (originally proposed ${c.originalFineCoins}; previous suggestion was ${c.suggestedFineCoins})`
-                                  : ''}
-                              </p>
-                            )}
-                            {heroDir && (
-                              <p className={heroDir === 'up' ? 'text-[#1B6F50]' : 'text-[#B8424D]'}>
-                                Hero Score: {heroDir === 'up' ? 'Thumbs up' : 'Thumbs down'}
-                                {(orig?.heroChanged ?? c.heroChanged) === false
-                                  ? ' (already at your track limit — unchanged)'
-                                  : ''}
-                                {(orig?.heroReason || c.heroReason)
-                                  ? ` — ${orig?.heroReason || c.heroReason}`
-                                  : ''}
-                              </p>
-                            )}
-                            {showWarning && (
-                              <p className="text-[#9F6313]">
-                                Warning: {c.warningText || orig?.warningText || 'Reminder recorded'}
-                              </p>
-                            )}
-                            {showRest && (
-                              <p className="text-[#9F6313]">
-                                Privilege record: {formatRestrictionDuration(c.finalRestrictionMinutes || orig?.finalRestrictionMinutes)}
-                                {(c.privilegeDescription || orig?.privilegeDescription)
-                                  ? ` — ${c.privilegeDescription || orig?.privilegeDescription}`
-                                  : ''}{' '}
-                                (record only; does not lock devices)
-                              </p>
-                            )}
-                            {(c.decisionReason || c.resolutionNote) && (
-                              <p className="text-[#5B615C]">
-                                Reason: {c.decisionReason || c.resolutionNote}
-                              </p>
-                            )}
-                            {corrList.length > 0 && (
-                              <div className="pt-1.5 mt-1.5 border-t border-[#E5E1D8] space-y-0.5 text-[11px] text-[#5B615C]">
-                                <p className="font-semibold text-[#1F2320]">Corrections:</p>
-                                {corrList.map((corr) => (
-                                  <p key={corr.id}>
-                                    {corr.kind === 'coins' || corr.kind === 'both'
-                                      ? `Coins ${corr.coinDirection === 'award' ? '+' : '-'}${corr.actualCoins ?? 0}${
-                                          corr.coinPartial ? ` (requested ${corr.requestedCoins})` : ''
-                                        }${corr.kind === 'both' ? ' · ' : ''}`
-                                      : ''}
-                                    {corr.kind === 'hero' || corr.kind === 'both'
-                                      ? corr.heroOutcome === 'note_only'
-                                        ? 'Hero note recorded (no change at limit)'
-                                        : `Hero ${corr.heroDirection === 'up' ? 'thumbs up' : 'thumbs down'}`
-                                      : ''}{' '}
-                                    — {corr.reason}
-                                  </p>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })()}
-
-                      {Array.isArray(c.auditTrail) && c.auditTrail.length > 0 && (
-                        <details className="text-[11px] text-[#7A807A]">
-                          <summary className="cursor-pointer hover:text-[#1F2320]">
-                            Case history ({c.auditTrail.length})
-                          </summary>
-                          <ul className="mt-1.5 pl-3 border-l border-[#E5E1D8] space-y-1">
-                            {c.auditTrail.map((entry, idx) => (
-                              <li key={`${entry.atIso}-${idx}`}>
-                                <span className="font-medium text-[#5B615C]">{entry.actor}</span> (
-                                {formatIsoMoment(entry.atIso)}): {entry.summary}
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
                       )}
                     </li>
                   );
@@ -581,7 +468,6 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
             </section>
           )}
 
-          {/* Child Raise a Concern + History */}
           <section className="grid lg:grid-cols-12 gap-6 items-start">
             <form
               onSubmit={handleRaiseConcern}
@@ -592,39 +478,9 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                   Raise a concern
                 </h2>
                 <p className="text-xs text-[#5B615C]">
-                  Fairness goes both ways. Speak up calmly about a broken family promise, missed activity, unfairness, or a parent losing their temper.
+                  Share calmly if something felt unfair or a promise was missed.
                 </p>
               </div>
-              <label className="block">
-                <span className="block text-xs font-medium text-[#5B615C] mb-1">
-                  What is it about?
-                </span>
-                <select
-                  value={kind}
-                  onChange={(e) => setKind(e.target.value as ConcernKind)}
-                  className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white focus:outline-none focus:border-[#3C4D7E]"
-                >
-                  {CHILD_CONCERN_KINDS.map((k) => (
-                    <option key={k} value={k}>
-                      {k}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block">
-                <span className="block text-xs font-medium text-[#5B615C] mb-1">
-                  Short summary
-                </span>
-                <input
-                  type="text"
-                  maxLength={100}
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. We missed our promised park visit"
-                  className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm focus:outline-none focus:border-[#3C4D7E]"
-                />
-              </label>
               <label className="block">
                 <span className="block text-xs font-medium text-[#5B615C] mb-1">
                   What happened?
@@ -635,13 +491,13 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                   required
                   value={details}
                   onChange={(e) => setDetails(e.target.value)}
-                  placeholder="Share how it felt and what would help make it right..."
+                  placeholder="Write what happened..."
                   className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm focus:outline-none focus:border-[#3C4D7E]"
                 />
               </label>
               <button
                 type="submit"
-                disabled={busyKey === 'raise-concern' || readOnlyPreview}
+                disabled={busyKey === 'raise-concern' || readOnlyPreview || !details.trim()}
                 className="w-full px-4 py-2.5 rounded-lg bg-[#3C4D7E] text-white text-sm font-semibold hover:bg-[#2B3860] transition-colors cursor-pointer disabled:opacity-50"
               >
                 {readOnlyPreview
@@ -652,134 +508,139 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
               </button>
             </form>
 
-            <div className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl p-6">
-              <h2 className="font-display text-xl font-semibold text-[#1F2320] mb-4">
-                Your raised concerns
-              </h2>
-              {childRaisedConcerns.length === 0 ? (
-                <p className="text-sm text-[#5B615C] py-6">
-                  No concerns raised. Everything feels calm and fair right now.
+            <div className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-xl font-semibold text-[#1F2320]">
+                  Open concerns ({openChildConcerns.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowHistory((v) => !v)}
+                  className="px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs font-medium text-[#1F2320] hover:bg-[#F9F8F5] cursor-pointer"
+                >
+                  {showHistory ? `Hide History (${historyCases.length})` : `History (${historyCases.length})`}
+                </button>
+              </div>
+
+              {openChildConcerns.length === 0 ? (
+                <p className="text-sm text-[#5B615C] py-3">
+                  No open concerns right now.
                 </p>
               ) : (
                 <ul className="divide-y divide-[#E5E1D8]">
-                  {childRaisedConcerns.map((c) => (
-                    <li key={c.id} className="py-4 space-y-1.5">
+                  {openChildConcerns.map((c) => (
+                    <li key={c.id} className="py-3.5 space-y-1.5">
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <p className="text-sm font-semibold text-[#1F2320]">{c.title}</p>
-                        <span
-                          className={`text-xs font-medium ${
-                            c.status === 'resolved'
-                              ? 'text-[#1B6F50]'
-                              : c.status === 'heard'
-                              ? 'text-[#3C4D7E]'
-                              : 'text-[#9F6313]'
-                          }`}
-                        >
-                          {c.status === 'open'
-                            ? 'Open'
-                            : c.status === 'heard'
-                            ? 'Listened to'
-                            : 'Resolved'}
+                        <p className="text-xs text-[#5B615C]">
+                          {c.issueDate ? formatShortDate(c.issueDate) : 'Open concern'}
+                        </p>
+                        <span className="text-xs font-medium text-[#9F6313]">
+                          {c.status === 'heard' ? 'Listened to' : 'Open'}
                         </span>
                       </div>
-                      <p className="text-xs text-[#3C4D7E]">
-                        {c.kind}
-                        {c.issueDate ? ` · ${formatShortDate(c.issueDate)}` : ''}
-                      </p>
-                      <p className="text-sm text-[#5B615C]">{c.details}</p>
-                      {(c.outcomeType || c.adjustmentMode) && (() => {
-                        const orig = c.originalDecision;
-                        const coinDir = orig?.coinDirection || c.coinDirection;
-                        const actCoins = orig?.actualCoins ?? c.actualCoins;
-                        const reqCoins = orig?.requestedCoins ?? c.requestedCoins;
-                        const isPartial = Boolean(orig?.coinPartial ?? c.coinPartial);
-                        const heroDir = orig?.heroDirection || c.heroDirection;
-                        const showWarning = Boolean(c.hasWarning || orig?.hasWarning);
-                        const showRest = Boolean(
-                          c.hasPrivilegeRestriction ||
-                          orig?.hasPrivilegeRestriction ||
-                          (c.finalRestrictionMinutes || 0) > 0
-                        );
-                        return (
-                          <div className="mt-1.5 px-3 py-2 rounded-lg bg-[#F9F8F5] border border-[#E5E1D8] text-xs space-y-0.5">
-                            <p className="font-semibold text-[#1F2320]">
-                              Parent response: {getJudgeOutcomeLabel(c.outcomeType)}
-                              {c.adjustmentMode ? ` · ${getJudgeAdjustmentModeLabel(c.adjustmentMode)}` : ''}
-                              {c.decidedBy ? ` (${c.decidedBy})` : ''}
-                            </p>
-                            {coinDir && typeof actCoins === 'number' && (
-                              <p
-                                className={`tabular-nums ${
-                                  coinDir === 'award' ? 'text-[#1B6F50]' : 'text-[#B8424D]'
-                                }`}
-                              >
-                                {coinDir === 'award' ? '+' : '-'}{actCoins} {currencyName}
-                                {isPartial && typeof reqCoins === 'number'
-                                  ? ` (requested ${reqCoins}; took only what was available)`
-                                  : ''}
-                              </p>
-                            )}
-                            {!coinDir &&
-                              c.outcomeType === 'coin_compensation' &&
-                              typeof c.compensationCoins === 'number' &&
-                              c.compensationCoins > 0 && (
-                                <p className="text-[#1B6F50] tabular-nums">
-                                  +{c.compensationCoins} {currencyName} added to your ledger
-                                </p>
-                              )}
-                            {heroDir && (
-                              <p className={heroDir === 'up' ? 'text-[#1B6F50]' : 'text-[#B8424D]'}>
-                                Hero Score: {heroDir === 'up' ? 'Thumbs up' : 'Thumbs down'}
-                                {(orig?.heroChanged ?? c.heroChanged) === false
-                                  ? ' (at limit — unchanged)'
-                                  : ''}
-                              </p>
-                            )}
-                            {showWarning && (
-                              <p className="text-[#9F6313]">
-                                Warning: {c.warningText || orig?.warningText || 'Reminder recorded'}
-                              </p>
-                            )}
-                            {showRest && (
-                              <p className="text-[#9F6313]">
-                                Privilege record: {formatRestrictionDuration(c.finalRestrictionMinutes || orig?.finalRestrictionMinutes)}
-                                {(c.privilegeDescription || orig?.privilegeDescription)
-                                  ? ` — ${c.privilegeDescription || orig?.privilegeDescription}`
-                                  : ''}{' '}
-                                (record only; does not lock devices)
-                              </p>
-                            )}
-                            {(c.decisionReason || c.resolutionNote) && (
-                              <p className="text-[#5B615C]">
-                                {c.decisionReason || c.resolutionNote}
-                              </p>
-                            )}
-                          </div>
-                        );
-                      })()}
-                      {!c.outcomeType && c.resolutionNote && (
-                        <p className="text-xs text-[#1F2320] pt-1">
-                          Resolution: {c.resolutionNote}
-                        </p>
-                      )}
-                      {Array.isArray(c.auditTrail) && c.auditTrail.length > 0 && (
-                        <details className="text-[11px] text-[#7A807A] pt-1">
-                          <summary className="cursor-pointer hover:text-[#1F2320]">
-                            Case history ({c.auditTrail.length})
-                          </summary>
-                          <ul className="mt-1.5 pl-3 border-l border-[#E5E1D8] space-y-1">
-                            {c.auditTrail.map((entry, idx) => (
-                              <li key={`${entry.atIso}-${idx}`}>
-                                <span className="font-medium text-[#5B615C]">{entry.actor}</span> (
-                                {formatIsoMoment(entry.atIso)}): {entry.summary}
-                              </li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
+                      <p className="text-sm text-[#1F2320]">{c.details}</p>
                     </li>
                   ))}
                 </ul>
+              )}
+
+              {showHistory && (
+                <div className="pt-4 border-t border-[#E5E1D8] space-y-3">
+                  <h3 className="text-sm font-semibold text-[#1F2320]">History</h3>
+                  {historyCases.length === 0 ? (
+                    <p className="text-xs text-[#5B615C]">No past cases yet.</p>
+                  ) : (
+                    <ul className="divide-y divide-[#E5E1D8]">
+                      {historyCases.map((c) => {
+                        const parentCase = isParentInitiatedCase(c);
+                        const orig = c.originalDecision;
+                        const coinDir = c.coinDirection || orig?.coinDirection;
+                        const actCoins = c.actualCoins ?? orig?.actualCoins;
+                        const reqCoins = c.requestedCoins ?? orig?.requestedCoins;
+                        const heroDir = c.heroDirection || orig?.heroDirection;
+                        const heroChanged =
+                          typeof c.heroChanged === 'boolean'
+                            ? c.heroChanged
+                            : orig?.heroChanged;
+                        const showWarning = Boolean(c.hasWarning || orig?.hasWarning);
+                        const privText = c.privilegeDescription || orig?.privilegeDescription || '';
+                        const restMins = c.finalRestrictionMinutes || orig?.finalRestrictionMinutes || 0;
+                        const corrList = Array.isArray(c.corrections) ? c.corrections : [];
+                        return (
+                          <li key={c.id} className="py-3.5 space-y-1.5 text-xs">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <p className="font-semibold text-[#1F2320]">
+                                {parentCase ? 'Parent issue' : 'Your concern'}
+                                {c.decidedAtIso ? ` · ${formatIsoMoment(c.decidedAtIso)}` : ''}
+                              </p>
+                              <span className="text-[#1B6F50] font-medium">Confirmed</span>
+                            </div>
+                            <p className="text-[#5B615C]">{c.details}</p>
+                            {c.childResponse && (
+                              <p className="text-[#5B615C]">
+                                <strong>Your reply:</strong> {c.childResponse}
+                              </p>
+                            )}
+                            <div className="p-3 rounded-lg bg-[#F9F8F5] border border-[#E5E1D8] space-y-1">
+                              <p className="text-[#1F2320]">
+                                <strong>Reply{c.decidedBy ? ` (${c.decidedBy})` : ''}:</strong>{' '}
+                                {c.resolutionNote || c.decisionReason || (c.outcomeType ? getJudgeOutcomeLabel(c.outcomeType) : 'Confirmed')}
+                              </p>
+                              {showWarning && <p className="text-[#9F6313]">Warning recorded</p>}
+                              {coinDir && typeof actCoins === 'number' && (
+                                <p className={coinDir === 'award' ? 'text-[#1B6F50]' : 'text-[#B8424D]'}>
+                                  {coinDir === 'award' ? '+' : '-'}{actCoins} {currencyName}
+                                  {typeof reqCoins === 'number' && actCoins < reqCoins
+                                    ? ` (${reqCoins} requested; took only what was available)`
+                                    : ''}
+                                </p>
+                              )}
+                              {!coinDir && c.outcomeType === 'coin_deduction' && typeof c.finalFineCoins === 'number' && (
+                                <p className="text-[#B8424D]">
+                                  -{c.finalFineCoins} {currencyName}
+                                </p>
+                              )}
+                              {!coinDir && c.outcomeType === 'coin_compensation' && typeof c.compensationCoins === 'number' && (
+                                <p className="text-[#1B6F50]">
+                                  +{c.compensationCoins} {currencyName}
+                                </p>
+                              )}
+                              {heroDir && (
+                                <p className={heroDir === 'up' ? 'text-[#1B6F50]' : 'text-[#B8424D]'}>
+                                  Hero Score: {heroDir === 'up' ? '1 thumbs up' : '1 thumbs down'}
+                                  {heroChanged === false ? ' (at limit — no change)' : ''}
+                                </p>
+                              )}
+                              {(privText || restMins > 0) && (
+                                <p className="text-[#9F6313]">
+                                  Privilege: {privText || formatRestrictionDuration(restMins)}
+                                </p>
+                              )}
+                              {corrList.length > 0 && (
+                                <div className="pt-1.5 mt-1.5 border-t border-[#E5E1D8] space-y-0.5 text-[11px] text-[#5B615C]">
+                                  <p className="font-semibold text-[#1F2320]">Changes:</p>
+                                  {corrList.map((corr) => (
+                                    <p key={corr.id}>
+                                      {corr.kind === 'coins' || corr.kind === 'both'
+                                        ? `Coins ${corr.coinDirection === 'award' ? '+' : '-'}${corr.actualCoins ?? 0} · `
+                                        : ''}
+                                      {corr.kind === 'hero' || corr.kind === 'both'
+                                        ? corr.heroOutcome === 'note_only'
+                                          ? 'No opposite thumb (no change at limit) · '
+                                          : `Hero ${corr.heroDirection === 'up' ? 'thumbs up' : 'thumbs down'} · `
+                                        : ''}
+                                      {corr.reason}
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
               )}
             </div>
           </section>

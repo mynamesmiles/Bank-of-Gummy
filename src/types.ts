@@ -468,7 +468,7 @@ export interface JudgeCorrectionEntry {
   atIso: string;
   actor: string;
   reason: string;
-  kind: 'coins' | 'hero' | 'both';
+  kind: 'coins' | 'hero' | 'both' | 'note';
   targetTxId?: string;
   coinTxId?: string;
   coinDirection?: JudgeCoinDirection;
@@ -505,6 +505,11 @@ export interface FairnessConcern {
   childRespondedAtIso?: string;
   outcomeType?: JudgeOutcomeType;
   adjustmentMode?: JudgeAdjustmentMode;
+  /** Simplified proposed consequence on a parent issue (nothing applied until Confirm). */
+  proposedWarning?: boolean;
+  proposedCoins?: number;
+  proposedThumbDown?: boolean;
+  proposedPrivilege?: string;
   hasWarning?: boolean;
   warningText?: string;
   hasPrivilegeRestriction?: boolean;

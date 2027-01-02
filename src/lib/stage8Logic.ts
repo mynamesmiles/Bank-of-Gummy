@@ -362,6 +362,91 @@ export function appendJudgeCorrection(
   return [...list, clean].slice(-maxEntries);
 }
 
+/**
+ * Derives a compact display title (1..100 chars) from the single "What happened?" text box.
+ */
+export function deriveConcernTitle(details: string, fallback = 'Gummy Judge case'): string {
+  const normalized = String(details || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return fallback;
+  const firstSentence = normalized.split(/(?<=[.!?])\s+/)[0] || normalized;
+  if (firstSentence.length <= 80) return firstSentence;
+  return `${firstSentence.slice(0, 77).trimEnd()}...`;
+}
+
+/**
+ * Builds the single plain-language summary sentence shown before tapping Confirm.
+ */
+export function buildJudgeSummarySentence(params: {
+  childName: string;
+  currencyName: string;
+  parentCase: boolean;
+  warningOnly?: boolean;
+  hasWarning?: boolean;
+  coinAmount?: number;
+  coinBalance?: number;
+  includeThumb?: boolean;
+  thumbChanged?: boolean;
+  thumbLimitLabel?: string;
+  privilegeText?: string;
+}): string {
+  const name = params.childName || 'Child';
+  if (params.parentCase && params.warningOnly) {
+    return `${name} will receive a warning only (no Coins, thumb, or privilege change).`;
+  }
+
+  const parts: string[] = [];
+  const requested =
+    typeof params.coinAmount === 'number' && Number.isInteger(params.coinAmount) && params.coinAmount > 0
+      ? params.coinAmount
+      : 0;
+
+  if (requested > 0) {
+    if (params.parentCase) {
+      const safeBal = Math.max(0, Math.floor(params.coinBalance ?? requested));
+      const actual = Math.min(requested, safeBal);
+      if (actual < requested) {
+        parts.push(`lose ${actual} ${params.currencyName} (${requested} requested, capped at balance)`);
+      } else {
+        parts.push(`lose ${actual} ${params.currencyName}`);
+      }
+    } else {
+      parts.push(`receive ${requested} ${params.currencyName}`);
+    }
+  }
+
+  if (params.includeThumb) {
+    const dir = params.parentCase ? '1 thumbs down' : '1 thumbs up';
+    if (params.thumbChanged === false) {
+      parts.push(`get ${dir} (already at ${params.thumbLimitLabel || 'limit'}, no track change)`);
+    } else {
+      parts.push(`get ${dir}`);
+    }
+  }
+
+  const cleanPriv = (params.privilegeText || '').trim();
+  if (params.parentCase && cleanPriv) {
+    parts.push(`lose privilege: ${cleanPriv}`);
+  }
+
+  if (params.parentCase && params.hasWarning && parts.length === 0) {
+    return `${name} will receive a warning only (no Coins, thumb, or privilege change).`;
+  }
+
+  if (parts.length === 0) {
+    return params.parentCase
+      ? `Reply only — no Coins, thumb, warning, or privilege change for ${name}.`
+      : `Reply only — no Coins or thumb change for ${name}.`;
+  }
+
+  const joined =
+    parts.length === 1
+      ? parts[0]
+      : parts.length === 2
+      ? `${parts[0]} and ${parts[1]}`
+      : `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}`;
+  return `${name} will ${joined}.`;
+}
+
 // --- Part 3: Gummy Adventures & Family Commitments ---
 export interface StarterAdventureIdea {
   title: string;

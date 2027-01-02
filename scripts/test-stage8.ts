@@ -28,12 +28,14 @@ import {
   shopTxId,
 } from '../src/lib/ledgerLogic';
 import { calculateStarContractPayout } from '../src/lib/stage4to7Logic';
+import { buildAndValidateBackupPayload } from '../src/lib/backupService';
 import {
   adjustmentModeIncludesCoins,
   adjustmentModeIncludesHero,
   adventureCommitmentId,
   appendJudgeAudit,
   appendJudgeCorrection,
+  buildJudgeSummarySentence,
   canChildDisputeCommitment,
   CHILD_COMPLAINT_OUTCOMES,
   CHILD_CONCERN_KINDS,
@@ -41,6 +43,7 @@ import {
   computeJudgeAmendmentCoinDelta,
   computeJudgeCoinMovement,
   DEFAULT_ADVENTURE_SUGGESTIONS,
+  deriveConcernTitle,
   formatRestrictionDuration,
   getAdventurePool,
   getCommitmentStatusLabel,
@@ -628,11 +631,11 @@ test('Firestore rules and blueprint static sync check for Hero Score & Stage 8 (
   assert.ok(rules.includes("'heroLevel', 'heroThumbs', 'updatedAt'"), 'Child Hero Score update rule missing');
   assert.ok(rules.includes("!('deductedCoins' in existing()) || existing().deductedCoins == 0"), 'Pre-paid shopRequest locked price guard missing');
 
-  // Legacy & Stage 8 rules checks
+  // Legacy & Stage 8 rules checks (simplified Judge schema — lean expression count)
   assert.ok(rules.includes('isValidWeeklyAdventureOffer'), 'Missing weeklyAdventureOffer validator in rules');
-  assert.ok(rules.includes("'Parent Lost Temper'"), 'Missing Parent Lost Temper concern kind in rules');
-  assert.ok(rules.includes("'privilege_restriction'"), 'Missing Judge outcome types in rules');
-  assert.ok(rules.includes('auditTrail.size() >= existing().auditTrail.size()'), 'Missing append-only auditTrail guard in rules');
+  assert.ok(rules.includes('proposedPrivilege'), 'Missing simplified Judge proposal field in rules');
+  assert.ok(rules.includes("existing().status != 'resolved'"), 'Missing open-case guard in rules');
+  assert.ok(rules.includes("existing().status == 'resolved'"), 'Missing immutable confirmed-decision branch in rules');
   assert.ok(rules.includes("'postponed', 'cancelled'"), 'Missing Stage 8 commitment statuses in rules');
   assert.ok(/match \/concerns\/\{concernId\}[\s\S]*?allow delete: if false;/.test(rules));
   assert.ok(/match \/transactions\/\{txId\}[\s\S]*?allow update, delete: if false;/.test(rules));
@@ -650,14 +653,17 @@ test('Firestore rules and blueprint static sync check for Hero Score & Stage 8 (
   assert.ok('HeroEvent' in blueprint.entities);
   assert.ok('/families/{familyId}/heroEvents/{eventId}' in blueprint.firestore);
   assert.ok('weeklyAdventureOffer' in blueprint.entities.Family.properties);
-  assert.ok('auditTrail' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('proposedWarning' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('proposedCoins' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('proposedThumbDown' in blueprint.entities.FairnessConcern.properties);
+  assert.ok('proposedPrivilege' in blueprint.entities.FairnessConcern.properties);
   assert.ok('linkedConcernId' in blueprint.entities.Commitment.properties);
   assert.ok('inPool' in blueprint.entities.Adventure.properties);
 
   const sampleConcern: Partial<FairnessConcern> = {
     initiatedBy: 'parent',
     kind: 'Parent Issue',
-    outcomeType: 'privilege_restriction',
+    proposedWarning: true,
   };
   assert.equal(sampleConcern.initiatedBy, 'parent');
 });
@@ -888,7 +894,7 @@ test('Judge Part 2 atomicity, rules sync, and package.json esbuild ^0.28.0', () 
   assert.ok(decideBody.includes('applyHeroThumb('));
   assert.ok(decideBody.includes('relatedConcernId: concern.id'));
   assert.ok(decideBody.includes('tx.update(childRef, childPatch)'));
-  assert.ok(decideBody.includes('originalDecision,'));
+  assert.equal(/originalDecision\s*[,:=]/.test(decideBody), false, 'Simplified Judge must not write duplicate originalDecision snapshot');
 
   // correctJudgeDecision uses ONE runTransaction, reversalTxId/creditTxId/judgeCorrectionTxId/planJudgeHeroCorrection
   const corrBody = bankServiceSrc.slice(corrStart, amendStart);
@@ -902,18 +908,18 @@ test('Judge Part 2 atomicity, rules sync, and package.json esbuild ^0.28.0', () 
   assert.ok(corrBody.includes('correctedTxIds.includes('));
   assert.ok(corrBody.includes('correctedHeroEventIds.includes('));
 
-  // Rules checks for Part 2
-  assert.ok(rules.includes('isValidJudgeDecisionSnapshot'));
-  assert.ok(rules.includes('incoming().originalDecision == existing().originalDecision'));
+  // Rules checks for simplified lean Judge (no isValidJudgeDecisionSnapshot bloat)
+  assert.equal(rules.includes('isValidJudgeDecisionSnapshot'), false, 'Removed bloated duplicate snapshot validator');
+  assert.ok(rules.includes("existing().status != 'resolved'"));
+  assert.ok(rules.includes("existing().status == 'resolved'"));
   assert.ok(rules.includes("'coinBalance', 'lastLedgerSeq', 'heroLevel', 'heroThumbs', 'updatedAt'"));
   assert.ok(rules.includes("corrections.size() >= existing().corrections.size()"));
   assert.ok(rules.includes("correctedTxIds.size() >= existing().correctedTxIds.size()"));
   assert.ok(rules.includes("correctedHeroEventIds.size() >= existing().correctedHeroEventIds.size()"));
   assert.ok(/match \/heroEvents\/\{eventId\}[\s\S]*?resource == null \|\| existing\(\)\.ownerId == request\.auth\.uid/.test(rules));
 
-  // Blueprint checks for Part 2
-  assert.ok('adjustmentMode' in blueprint.entities.FairnessConcern.properties);
-  assert.ok('originalDecision' in blueprint.entities.FairnessConcern.properties);
+  // Blueprint checks for simplified Judge (no duplicate snapshot)
+  assert.equal('originalDecision' in blueprint.entities.FairnessConcern.properties, false);
   assert.ok('corrections' in blueprint.entities.FairnessConcern.properties);
   assert.ok('correctedTxIds' in blueprint.entities.FairnessConcern.properties);
   assert.ok('correctedHeroEventIds' in blueprint.entities.FairnessConcern.properties);
@@ -923,6 +929,119 @@ test('Judge Part 2 atomicity, rules sync, and package.json esbuild ^0.28.0', () 
 
   // package.json esbuild fix
   assert.equal(pkg.devDependencies?.esbuild, '^0.28.0');
+});
+
+test('Simplified Judge helpers: derived title, single summary sentence, note-only correction, and backup round-trip for lean + legacy cases', () => {
+  assert.equal(deriveConcernTitle('Used tablet past bedtime. Said sorry.'), 'Used tablet past bedtime.');
+  assert.equal(deriveConcernTitle('   ', 'Fallback'), 'Fallback');
+  assert.ok(deriveConcernTitle('a'.repeat(120)).length <= 80);
+
+  // Parent warning only
+  assert.equal(
+    buildJudgeSummarySentence({
+      childName: 'Mia',
+      currencyName: 'Coins',
+      parentCase: true,
+      warningOnly: true,
+    }),
+    'Mia will receive a warning only (no Coins, thumb, or privilege change).'
+  );
+
+  // Parent lose Coins (capped) + thumbs down at limit + privilege
+  assert.equal(
+    buildJudgeSummarySentence({
+      childName: 'Mia',
+      currencyName: 'Coins',
+      parentCase: true,
+      coinAmount: 10,
+      coinBalance: 3,
+      includeThumb: true,
+      thumbChanged: false,
+      thumbLimitLabel: 'Level 1 (0/4)',
+      privilegeText: 'No tablet tonight',
+    }),
+    'Mia will lose 3 Coins (10 requested, capped at balance), get 1 thumbs down (already at Level 1 (0/4), no track change), and lose privilege: No tablet tonight.'
+  );
+
+  // Child award + thumbs up
+  assert.equal(
+    buildJudgeSummarySentence({
+      childName: 'Leo',
+      currencyName: 'Coins',
+      parentCase: false,
+      coinAmount: 5,
+      includeThumb: true,
+      thumbChanged: true,
+    }),
+    'Leo will receive 5 Coins and get 1 thumbs up.'
+  );
+
+  // Reply only
+  assert.equal(
+    buildJudgeSummarySentence({
+      childName: 'Leo',
+      currencyName: 'Coins',
+      parentCase: false,
+    }),
+    'Reply only — no Coins or thumb change for Leo.'
+  );
+
+  // Note-only correction allowed via appendJudgeCorrection
+  const noteOnly = appendJudgeCorrection(undefined, {
+    id: 'jc_note',
+    atIso: '2027-01-02T12:00:00.000Z',
+    actor: 'Mum',
+    reason: 'Talked it over and agreed to move on.',
+    kind: 'note',
+  });
+  assert.equal(noteOnly.length, 1);
+  assert.equal(noteOnly[0].kind, 'note');
+
+  // Backup round-trip keeps both new lean cases and old legacy cases intact
+  const { payload, counts } = buildAndValidateBackupPayload(
+    'fam_test',
+    { familyName: 'Test Family', currencyName: 'Coins' },
+    {
+      concerns: [
+        {
+          id: 'con_lean',
+          ownerId: 'u1',
+          childId: 'c1',
+          initiatedBy: 'parent',
+          kind: 'Parent Issue',
+          title: 'Bedtime tablet',
+          details: 'Used tablet after bedtime.',
+          status: 'resolved',
+          resolutionNote: 'Agreed to try again tomorrow.',
+          proposedCoins: 5,
+          coinDirection: 'deduct',
+          requestedCoins: 5,
+          actualCoins: 3,
+          corrections: noteOnly,
+        },
+        {
+          id: 'con_legacy',
+          ownerId: 'u1',
+          childId: 'c1',
+          initiatedBy: 'parent',
+          kind: 'Parent Issue',
+          title: 'Old case',
+          details: 'Legacy record from before simplification.',
+          status: 'resolved',
+          resolutionNote: 'Legacy resolution.',
+          outcomeType: 'warning',
+          originalDecision: { decidedAtIso: '2026-12-01T10:00:00Z', decidedBy: 'Dad', outcomeType: 'warning' },
+        },
+      ],
+    },
+    '2027-01-02T12:00:00.000Z'
+  );
+  assert.equal(counts.concerns, 2);
+  const lean = payload.collections.concerns.find((x) => x.id === 'con_lean');
+  const legacy = payload.collections.concerns.find((x) => x.id === 'con_legacy');
+  assert.equal(lean?.actualCoins, 3);
+  assert.equal(legacy?.outcomeType, 'warning');
+  assert.ok(legacy?.originalDecision);
 });
 
 console.log(`\nALL ${passed} HERO SCORE & STAGE 8 TESTS PASSED.`);
