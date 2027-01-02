@@ -283,6 +283,11 @@ export const TransactionLedger: React.FC<TransactionLedgerProps> = ({
                             <p className="text-xs text-[#5B615C] break-words">
                               {tx.note || TRANSACTION_CATEGORY_META[tx.type]?.childSummary || ''}
                             </p>
+                            {tx.type === 'shop_purchase' && typeof tx.originalPriceCoins === 'number' && (
+                              <p className="text-[11px] font-medium text-[#1F2320] tabular-nums">
+                                Original {tx.originalPriceCoins} · Discount -{tx.discountCoins ?? 0} · Final {tx.finalPriceCoins ?? Math.abs(tx.amountCoins)} {currencyName}
+                              </p>
+                            )}
                             <p className="text-[11px] text-[#7A807A] flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
                               <span>{timeLabel}</span>
                               <span aria-hidden="true">·</span>

@@ -16,6 +16,7 @@
         "parents": { "type": "array", "description": "Optional list (max 10) of parent profiles with per-parent hashed PIN docs." },
         "starSavingOptions": { "type": "array", "description": "Optional list (max 12) of parent-configured Star Savings fixed-term options." },
         "weeklyAdventureOffer": { "type": ["object", "null"], "description": "Optional current week's two-suggestion Gummy Adventure offer and selection state." },
+        "heroShopDiscounts": { "type": "object", "description": "Optional map of Hero Score level ('1'..'5') to fixed Coin discount for eligible paid Shop items." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -48,7 +49,9 @@
         "avatarColor": { "type": "string", "enum": ["emerald", "coral", "indigo", "amber", "teal", "plum"] },
         "age": { "type": "integer" },
         "coinBalance": { "type": "integer" },
-        "goodnessScore": { "type": "integer" },
+        "goodnessScore": { "type": "integer", "description": "Legacy read-only Goodness score (not carried over to Hero Score)." },
+        "heroLevel": { "type": "integer", "description": "Hero Score level 1..5 (1 Normal, 2 Good, 3 Great, 4 Excellent, 5 Hero). Defaults to 1 if absent." },
+        "heroThumbs": { "type": "integer", "description": "Filled green thumbs up on the current level track (0..4). Defaults to 0 if absent." },
         "allowanceAmount": { "type": "integer" },
         "allowanceDay": { "type": "string", "enum": ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] },
         "nextAllowanceDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
@@ -62,7 +65,7 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "ownerId", "name", "avatarColor", "age", "coinBalance", "goodnessScore",
+        "ownerId", "name", "avatarColor", "age", "coinBalance",
         "allowanceAmount", "allowanceDay", "nextAllowanceDate",
         "goalTitle", "goalTargetCoins", "goalShopItemId", "createdAt", "updatedAt"
       ]
@@ -95,6 +98,9 @@
         "creditsTxId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ledgerSeq": { "type": "integer" },
         "processedAtIso": { "type": "string", "maxLength": 40 },
+        "originalPriceCoins": { "type": "integer" },
+        "discountCoins": { "type": "integer" },
+        "finalPriceCoins": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "childId", "character", "type", "amountCoins", "balanceAfter", "title", "note", "createdAt"]
@@ -220,6 +226,9 @@
         "category": { "type": "string", "enum": ["Little Treats", "Fun Stuff", "Big Adventures", "Dream Rewards", "Toy", "Treat", "Experience", "Family Time"] },
         "quotedPriceCoins": { "type": "integer" },
         "discountPercent": { "type": "number" },
+        "originalPriceCoins": { "type": "integer" },
+        "discountCoins": { "type": "integer" },
+        "finalPriceCoins": { "type": "integer" },
         "wishNote": { "type": "string", "maxLength": 220 },
         "status": { "type": "string", "enum": ["pending", "approved", "declined", "cancelled"] },
         "decisionNote": { "type": "string", "maxLength": 200 },
@@ -362,6 +371,30 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "childId", "category", "delta", "scoreAfter", "title", "note", "createdAt"]
+    },
+    "HeroEvent": {
+      "title": "HeroEvent",
+      "description": "Immutable permanent record of one Hero Score thumb up or thumb down (no hidden counters, no Coins).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "childId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["up", "down"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 200 },
+        "levelBefore": { "type": "integer" },
+        "thumbsBefore": { "type": "integer" },
+        "levelAfter": { "type": "integer" },
+        "thumbsAfter": { "type": "integer" },
+        "changed": { "type": "boolean" },
+        "recordedBy": { "type": "string", "maxLength": 80 },
+        "recordedDate": { "type": "string", "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "childId", "direction", "reason", "note",
+        "levelBefore", "thumbsBefore", "levelAfter", "thumbsAfter", "changed", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -415,7 +448,11 @@
     },
     "/families/{familyId}/goodnessEvents/{eventId}": {
       "schema": { "$ref": "GoodnessEvent" },
-      "description": "Immutable Gummy Goodness adjustments."
+      "description": "Legacy immutable Gummy Goodness adjustments (preserved read-only)."
+    },
+    "/families/{familyId}/heroEvents/{eventId}": {
+      "schema": { "$ref": "HeroEvent" },
+      "description": "Immutable Hero Score thumb history records."
     }
   }
 }

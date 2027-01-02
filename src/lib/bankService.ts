@@ -57,14 +57,12 @@ import {
   validateCreditRequest,
 } from './ledgerLogic';
 import {
-  applyGoodnessDelta,
-  applyShopDiscount,
-  clampGoodnessScore,
-  getJobGoodnessBonusPercent,
-  getJobGoodnessMultiplier,
-  GOODNESS_DEFAULT,
-  suggestJudgeConsequenceReduction,
-} from './goodness';
+  applyHeroThumb,
+  calculateHeroShopPrice,
+  getHeroState,
+  HERO_MIN_LEVEL,
+  serializeHeroShopDiscountsForFirestore,
+} from './heroScore';
 import {
   adventureCommitmentId,
   appendJudgeAudit,
@@ -114,7 +112,9 @@ import {
   FairnessConcern,
   Family,
   FamilyParent,
-  GoodnessCategory,
+  HeroLevel,
+  HeroShopDiscounts,
+  HeroThumbDirection,
   GummyJob,
   JobRecurrenceType,
   JobSeriesState,
@@ -161,6 +161,9 @@ function buildStage2TxPayload(params: {
   scheduledDate?: string;
   reversesTxId?: string;
   creditsTxId?: string;
+  originalPriceCoins?: number;
+  discountCoins?: number;
+  finalPriceCoins?: number;
 }) {
   const payload: Record<string, unknown> = {
     ownerId: params.ownerId,
@@ -183,6 +186,15 @@ function buildStage2TxPayload(params: {
   }
   if (params.reversesTxId) payload.reversesTxId = clampStr(params.reversesTxId, 128);
   if (params.creditsTxId) payload.creditsTxId = clampStr(params.creditsTxId, 128);
+  if (typeof params.originalPriceCoins === 'number') {
+    payload.originalPriceCoins = clampInt(params.originalPriceCoins, 0, 1000000);
+  }
+  if (typeof params.discountCoins === 'number') {
+    payload.discountCoins = clampInt(params.discountCoins, 0, 1000000);
+  }
+  if (typeof params.finalPriceCoins === 'number') {
+    payload.finalPriceCoins = clampInt(params.finalPriceCoins, 0, 1000000);
+  }
   return payload;
 }
 
@@ -439,6 +451,21 @@ export async function updateFamilyStarOptions(
   }
 }
 
+export async function updateFamilyHeroShopDiscounts(
+  familyId: string,
+  discounts: Partial<Record<string | number, number>> | HeroShopDiscounts
+): Promise<void> {
+  const serialized = serializeHeroShopDiscountsForFirestore(discounts);
+  try {
+    await updateDoc(doc(db, 'families', familyId), {
+      heroShopDiscounts: serialized,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `families/${familyId}`);
+  }
+}
+
 export async function setChildPin(
   familyId: string,
   ownerId: string,
@@ -585,7 +612,8 @@ export async function createSampleFamily(
       avatarColor: 'emerald',
       age: 9,
       coinBalance: 48,
-      goodnessScore: GOODNESS_DEFAULT,
+      heroLevel: HERO_MIN_LEVEL,
+      heroThumbs: 0,
       allowanceAmount: 15,
       allowanceDay: 'Sunday',
       nextAllowanceDate: nextAllowanceIso('Sunday'),
@@ -603,7 +631,8 @@ export async function createSampleFamily(
       avatarColor: 'coral',
       age: 6,
       coinBalance: 26,
-      goodnessScore: GOODNESS_DEFAULT,
+      heroLevel: HERO_MIN_LEVEL,
+      heroThumbs: 0,
       allowanceAmount: 10,
       allowanceDay: 'Sunday',
       nextAllowanceDate: nextAllowanceIso('Sunday'),
@@ -762,7 +791,8 @@ export async function addChild(
       avatarColor: input.avatarColor,
       age: clampInt(input.age, 1, 21),
       coinBalance: startingCheck.value,
-      goodnessScore: GOODNESS_DEFAULT,
+      heroLevel: HERO_MIN_LEVEL,
+      heroThumbs: 0,
       allowanceAmount: clampInt(input.allowanceAmount, 0, 10000),
       allowanceDay: input.allowanceDay,
       nextAllowanceDate: nextAllowanceIso(input.allowanceDay),
@@ -2005,16 +2035,11 @@ export async function approveJobAndPay(
           ? options.sweetBoostValue
           : liveJob.sweetBoostValue ?? 0;
 
-      // Stage 8: apply modest, capped Goodness reward improvement (0..10%) while preserving explicit parent override
-      const goodnessMult = getJobGoodnessMultiplier(liveChild.goodnessScore);
-      const goodnessPct = getJobGoodnessBonusPercent(liveChild.goodnessScore);
-
       const calc = calculateJobPayout({
         baseRewardCoins: liveJob.rewardCoins,
         sweetBoostType: boostType,
         sweetBoostValue: boostValue,
         overrideRewardCoins: options.overrideRewardCoins,
-        goodnessMultiplier: goodnessMult,
       });
 
       const resolvedTxId = calc.finalRewardCoins > 0 ? txId : '';
@@ -2053,18 +2078,6 @@ export async function approveJobAndPay(
           noteParts.push(`Double Sweet Boost (+${calc.boostCoins})`);
         } else if (calc.sweetBoostType === 'fixed' && calc.boostCoins > 0) {
           noteParts.push(`Sweet Boost (+${calc.boostCoins})`);
-        }
-        if (goodnessPct > 0 && !calc.overridden) {
-          const withoutGoodness = calculateJobPayout({
-            baseRewardCoins: liveJob.rewardCoins,
-            sweetBoostType: boostType,
-            sweetBoostValue: boostValue,
-            goodnessMultiplier: 1,
-          }).calculatedRewardCoins;
-          const goodnessExtra = Math.max(0, calc.calculatedRewardCoins - withoutGoodness);
-          if (goodnessExtra > 0) {
-            noteParts.push(`Goodness +${goodnessPct}% (+${goodnessExtra})`);
-          }
         }
         if (calc.overridden) {
           noteParts.push(`Adjusted from ${calc.calculatedRewardCoins} to ${calc.finalRewardCoins}`);
@@ -2606,13 +2619,10 @@ export async function claimStarSaving(
         throw new LedgerValidationError('Early withdrawal is turned off for this Star Saving.');
       }
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
-      // Stage 8: Evaluate Star Savings Goodness profit bonus AT MATURITY (never at purchase, never on early break)
-      const maturityGoodnessScore = early ? null : clampGoodnessScore(liveChild.goodnessScore);
       const calc = calculateStarContractPayout({
         principalCoins: liveSaving.principalCoins,
         multiplier: liveSaving.multiplier,
         baseRatePercent: liveSaving.baseRatePercent,
-        goodnessScoreAtMaturity: maturityGoodnessScore,
       });
       const payout = early ? liveSaving.principalCoins : calc.totalPayoutCoins;
       const profit = payout - liveSaving.principalCoins;
@@ -2631,11 +2641,6 @@ export async function claimStarSaving(
         processedAtIso,
         updatedAt: serverTimestamp(),
       };
-      if (!early && maturityGoodnessScore !== null) {
-        savingUpdate.goodnessBonusPercent = calc.goodnessBonusPercent;
-        savingUpdate.goodnessScoreAtMaturity = maturityGoodnessScore;
-        savingUpdate.goodnessBonusOnProfitCoins = calc.goodnessBonusOnProfitCoins;
-      }
 
       tx.update(savingRef, savingUpdate);
       tx.update(childRef, {
@@ -2645,9 +2650,7 @@ export async function claimStarSaving(
       });
       const maturityNote = early
         ? 'Original deposit returned; profit forfeited for early withdrawal.'
-        : calc.goodnessBonusOnProfitCoins > 0
-        ? `Deposit + ${calc.baseProfitCoins} base profit + ${calc.goodnessBonusOnProfitCoins} Goodness profit bonus (${calc.goodnessBonusPercent}% at Goodness ${maturityGoodnessScore}).`
-        : `Deposit + ${profit} profit earned at maturity (Goodness ${maturityGoodnessScore}).`;
+        : `Deposit + ${profit} profit earned at maturity.`;
       tx.set(
         txRef,
         buildStage2TxPayload({
@@ -2707,13 +2710,10 @@ export async function processDueStarMaturities(
           return 0;
         }
         const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
-        // Stage 8: Evaluate Goodness profit bonus at maturity
-        const maturityGoodnessScore = clampGoodnessScore(liveChild.goodnessScore);
         const calc = calculateStarContractPayout({
           principalCoins: liveSaving.principalCoins,
           multiplier: liveSaving.multiplier,
           baseRatePercent: liveSaving.baseRatePercent,
-          goodnessScoreAtMaturity: maturityGoodnessScore,
         });
         const total = calc.totalPayoutCoins;
         const transition = computeBalanceTransition(liveChild.coinBalance, total);
@@ -2722,9 +2722,6 @@ export async function processDueStarMaturities(
         tx.update(savingRef, {
           status: 'matured',
           actualPaidCoins: total,
-          goodnessBonusPercent: calc.goodnessBonusPercent,
-          goodnessScoreAtMaturity: maturityGoodnessScore,
-          goodnessBonusOnProfitCoins: calc.goodnessBonusOnProfitCoins,
           processedAtIso: new Date().toISOString(),
           updatedAt: serverTimestamp(),
         });
@@ -2733,10 +2730,7 @@ export async function processDueStarMaturities(
           lastLedgerSeq: nextSeq,
           updatedAt: serverTimestamp(),
         });
-        const maturityNote =
-          calc.goodnessBonusOnProfitCoins > 0
-            ? `Matured on ${liveSaving.maturesDate}; deposit + ${calc.baseProfitCoins} base profit + ${calc.goodnessBonusOnProfitCoins} Goodness bonus (${calc.goodnessBonusPercent}% at Goodness ${maturityGoodnessScore}).`
-            : `Matured on ${liveSaving.maturesDate}; deposit + ${calc.totalProfitCoins} profit paid.`;
+        const maturityNote = `Matured on ${liveSaving.maturesDate}; deposit + ${calc.totalProfitCoins} profit paid.`;
         tx.set(
           txRef,
           buildStage2TxPayload({
@@ -2891,11 +2885,13 @@ export async function deleteShopItem(familyId: string, itemId: string): Promise<
 }
 
 /**
- * Stage 7 request submission:
- * - Catalogue items charge FULL basePriceCoins immediately inside runTransaction (NO Goodness discount).
+ * Gummy Shop request submission:
+ * - Applies fixed-Coin Hero Score discount per level (configurable by parent; paid items >= 1 Coin; free items stay 0).
+ * - Locks originalPriceCoins, discountCoins, and finalPriceCoins on both shopRequests and the purchase transaction.
+ * - Later Hero Score or catalogue changes NEVER alter an existing request.
  * - Blocks overdraft, unavailable/ineligible/sold-out items.
- * - Custom wishes default to 0 deducted until parent reviews/prices (no 0-amount tx written).
- * - Declining or cancelling a paid request creates a NEW positive refund transaction.
+ * - Custom wishes deduct 0 until a parent approves a price.
+ * - Declining or cancelling a paid request refunds EXACTLY the amount actually paid.
  */
 export async function createShopRequest(
   familyId: string,
@@ -2908,10 +2904,17 @@ export async function createShopRequest(
     basePriceCoins: number;
     wishNote: string;
   }
-): Promise<{ reqId: string; deductedCoins: number }> {
+): Promise<{
+  reqId: string;
+  deductedCoins: number;
+  originalPriceCoins: number;
+  discountCoins: number;
+  finalPriceCoins: number;
+}> {
   const reqId = makeId('req');
   const cleanItemId = input.shopItemId.trim();
   const isCustomWish = !cleanItemId;
+  const familyRef = doc(db, 'families', familyId);
   const reqRef = doc(db, 'families', familyId, 'shopRequests', reqId);
   const childRef = doc(db, 'families', familyId, 'children', child.id);
   const txId = shopTxId(reqId);
@@ -2919,15 +2922,17 @@ export async function createShopRequest(
 
   try {
     return await runTransaction(db, async (tx) => {
-      const childSnap = await tx.get(childRef);
+      const [familySnap, childSnap] = await Promise.all([tx.get(familyRef), tx.get(childRef)]);
       if (!childSnap.exists()) {
         throw new LedgerValidationError('Child profile could not be found.');
       }
+      const liveFamily = familySnap.exists() ? (familySnap.data() as Omit<Family, 'id'>) : null;
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
+      const heroState = getHeroState(liveChild);
 
-      let priceToDeduct = 0;
-      let appliedDiscountPercent = 0;
-      let appliedSavedCoins = 0;
+      let originalPriceCoins = 0;
+      let discountCoins = 0;
+      let finalPriceCoins = 0;
       let itemSnapRef: ReturnType<typeof doc> | null = null;
       let itemNextRemaining: number | null = null;
       let title = clampStr(input.title, 80);
@@ -2951,28 +2956,28 @@ export async function createShopRequest(
         }
         title = liveItem.title;
         category = liveItem.category;
-        if (liveItem.isFree || liveItem.basePriceCoins <= 0) {
-          priceToDeduct = 0;
-          appliedDiscountPercent = 0;
-        } else {
-          // Stage 8: Apply modest, capped Goodness Shop discount (0..10%, rounded to whole Coins)
-          const discounted = applyShopDiscount(liveItem.basePriceCoins, liveChild.goodnessScore);
-          priceToDeduct = discounted.finalPrice;
-          appliedDiscountPercent = discounted.discountPercent;
-          appliedSavedCoins = discounted.savedCoins;
-        }
+        const pricing = calculateHeroShopPrice(
+          liveItem.basePriceCoins,
+          heroState.level,
+          liveFamily?.heroShopDiscounts,
+          Boolean(liveItem.isFree)
+        );
+        originalPriceCoins = pricing.originalPriceCoins;
+        discountCoins = pricing.discountCoins;
+        finalPriceCoins = pricing.finalPriceCoins;
         if (liveItem.quantityLimit !== null && liveItem.quantityLimit !== undefined) {
           const remaining = liveItem.quantityRemaining ?? liveItem.quantityLimit;
           itemNextRemaining = Math.max(0, remaining - 1);
         }
       } else {
         // Custom wish: quoted price is child's suggestion; deduct 0 until parent agrees a price
-        priceToDeduct = 0;
+        originalPriceCoins = clampInt(input.basePriceCoins, 0, 1000000);
+        discountCoins = 0;
+        finalPriceCoins = 0;
       }
 
-      const quotedPriceCoins = isCustomWish
-        ? clampInt(input.basePriceCoins, 0, 1000000)
-        : priceToDeduct;
+      const quotedPriceCoins = isCustomWish ? originalPriceCoins : finalPriceCoins;
+      const priceToDeduct = finalPriceCoins;
 
       if (priceToDeduct > 0) {
         let transition;
@@ -2990,9 +2995,9 @@ export async function createShopRequest(
           updatedAt: serverTimestamp(),
         });
         const shopNote =
-          appliedSavedCoins > 0
-            ? `Deducted when requested (saved ${appliedSavedCoins} via ${appliedDiscountPercent}% Goodness discount; refunded in full if declined).`
-            : 'Deducted when request was submitted (refunded in full if declined or cancelled).';
+          discountCoins > 0
+            ? `Original ${originalPriceCoins}, Hero discount -${discountCoins} (${heroState.name}), paid ${finalPriceCoins}.`
+            : `Original ${originalPriceCoins}, discount 0, paid ${finalPriceCoins}.`;
         tx.set(
           txRef,
           buildStage2TxPayload({
@@ -3008,6 +3013,9 @@ export async function createShopRequest(
             authorizedBy: liveChild.name,
             ledgerSeq: nextSeq,
             relatedEventId: reqId,
+            originalPriceCoins,
+            discountCoins,
+            finalPriceCoins,
           })
         );
       }
@@ -3026,7 +3034,10 @@ export async function createShopRequest(
         title,
         category,
         quotedPriceCoins,
-        discountPercent: appliedDiscountPercent,
+        discountPercent: 0,
+        originalPriceCoins,
+        discountCoins,
+        finalPriceCoins,
         wishNote: clampStr(input.wishNote, 220),
         status: 'pending',
         decisionNote: '',
@@ -3037,7 +3048,13 @@ export async function createShopRequest(
         updatedAt: serverTimestamp(),
       });
 
-      return { reqId, deductedCoins: priceToDeduct };
+      return {
+        reqId,
+        deductedCoins: priceToDeduct,
+        originalPriceCoins,
+        discountCoins,
+        finalPriceCoins,
+      };
     });
   } catch (err) {
     if (err instanceof LedgerValidationError) throw err;
@@ -3156,7 +3173,9 @@ export async function decideShopRequest(
         tx.update(reqRef, {
           status: decision,
           quotedPriceCoins:
-            overridePrice !== undefined
+            alreadyPaidCoins > 0
+              ? liveReq.quotedPriceCoins
+              : overridePrice !== undefined
               ? clampInt(overridePrice, 0, 1000000)
               : liveReq.quotedPriceCoins,
           discountPercent: liveReq.discountPercent,
@@ -3169,9 +3188,11 @@ export async function decideShopRequest(
         return { refundedCoins, chargedCoins: 0 };
       }
 
-      // Approving request
+      // Approving request — locked pricing on pre-paid catalogue requests is never altered
       const finalPrice =
-        overridePrice !== undefined
+        alreadyPaidCoins > 0
+          ? liveReq.finalPriceCoins ?? liveReq.quotedPriceCoins
+          : overridePrice !== undefined
           ? clampInt(overridePrice, 0, 1000000)
           : liveReq.quotedPriceCoins;
       let chargedCoins = 0;
@@ -3204,22 +3225,32 @@ export async function decideShopRequest(
             balanceBefore: transition.balanceBefore,
             balanceAfter: transition.balanceAfter,
             title: clampStr(`Shop: ${liveReq.title}`, 80),
-            note: 'Approved by the Gummy Shopkeeper.',
+            note: `Approved by the Gummy Shopkeeper (original ${finalPrice}, discount 0, paid ${finalPrice}).`,
             authorizedBy,
             ledgerSeq: nextSeq,
             relatedEventId: req.id,
+            originalPriceCoins: finalPrice,
+            discountCoins: 0,
+            finalPriceCoins: finalPrice,
           })
         );
       }
 
-      tx.update(reqRef, {
+      const approveUpdate: Record<string, unknown> = {
         status: 'approved',
         quotedPriceCoins: finalPrice,
         discountPercent: liveReq.discountPercent,
         decisionNote: clampStr(decisionNote, 200),
         processedAtIso,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (chargedCoins > 0) {
+        approveUpdate.originalPriceCoins = finalPrice;
+        approveUpdate.discountCoins = 0;
+        approveUpdate.finalPriceCoins = finalPrice;
+      }
+
+      tx.update(reqRef, approveUpdate);
       return { refundedCoins: 0, chargedCoins };
     });
   } catch (err) {
@@ -4159,12 +4190,6 @@ export async function decideJudgeCase(
       }
 
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
-      const suggestion = suggestJudgeConsequenceReduction({
-        goodnessScore: liveChild.goodnessScore,
-        proposedFineCoins: origFineCoins,
-        proposedRestrictionMinutes: origRestMinutes,
-      });
-
       const nowIso = new Date().toISOString();
       let balanceAfter: number | null = null;
       const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
@@ -4205,12 +4230,7 @@ export async function decideJudgeCase(
                 : `Judge Compensation: ${liveConcern.title}`,
               80
             ),
-            note: clampStr(
-              coinDelta < 0 && origFineCoins !== fineCoins
-                ? `${cleanReason} (Proposed ${origFineCoins}, Goodness-suggested ${suggestion.suggestedFineCoins}, confirmed ${fineCoins}).`
-                : cleanReason,
-              200
-            ),
+            note: clampStr(cleanReason, 200),
             authorizedBy: actor,
             ledgerSeq: nextSeq,
             relatedEventId: concern.id,
@@ -4220,11 +4240,7 @@ export async function decideJudgeCase(
 
       const summaryParts = [`Decision: ${getJudgeOutcomeLabel(input.outcomeType)}`];
       if (fineCoins > 0) {
-        summaryParts.push(
-          origFineCoins !== fineCoins
-            ? `Fine ${fineCoins} Coins (proposed ${origFineCoins}, suggested ${suggestion.suggestedFineCoins})`
-            : `Fine ${fineCoins} Coins`
-        );
+        summaryParts.push(`Fine ${fineCoins} Coins`);
       }
       if (restMinutes > 0) {
         summaryParts.push(
@@ -4254,14 +4270,10 @@ export async function decideJudgeCase(
         decidedBy: actor,
         decidedAtIso: nowIso,
         originalFineCoins: origFineCoins,
-        suggestedFineCoins: suggestion.suggestedFineCoins,
         finalFineCoins: fineCoins,
         originalRestrictionMinutes: origRestMinutes,
-        suggestedRestrictionMinutes: suggestion.suggestedRestrictionMinutes,
         finalRestrictionMinutes: restMinutes,
         privilegeDescription: clampStr(input.privilegeDescription || '', 160),
-        goodnessScoreAtDecision: suggestion.goodnessScore,
-        goodnessReductionPercent: suggestion.reductionPercent,
         compensationCoins: compCoins,
         linkedTxIds: linkedTxIds.slice(-20),
         auditTrail: nextAudit,
@@ -4353,12 +4365,6 @@ export async function amendJudgeCase(
         nextCompensationCoins: nextCompCoins,
       });
 
-      const suggestion = suggestJudgeConsequenceReduction({
-        goodnessScore: liveChild.goodnessScore,
-        proposedFineCoins: nextOrigFineCoins,
-        proposedRestrictionMinutes: nextOrigRestMinutes,
-      });
-
       const nowIso = new Date().toISOString();
       const linkedTxIds = Array.isArray(liveConcern.linkedTxIds) ? [...liveConcern.linkedTxIds] : [];
       let createdTxId: string | null = null;
@@ -4427,14 +4433,10 @@ export async function amendJudgeCase(
         decidedBy: actor,
         decidedAtIso: nowIso,
         originalFineCoins: nextOrigFineCoins,
-        suggestedFineCoins: suggestion.suggestedFineCoins,
         finalFineCoins: nextFineCoins,
         originalRestrictionMinutes: nextOrigRestMinutes,
-        suggestedRestrictionMinutes: suggestion.suggestedRestrictionMinutes,
         finalRestrictionMinutes: nextRestMinutes,
         privilegeDescription: clampStr(input.privilegeDescription || '', 160),
-        goodnessScoreAtDecision: suggestion.goodnessScore,
-        goodnessReductionPercent: suggestion.reductionPercent,
         compensationCoins: nextCompCoins,
         linkedTxIds: linkedTxIds.slice(-20),
         auditTrail: nextAudit,
@@ -4478,33 +4480,33 @@ export async function updateConcernStatus(
   }
 }
 
-// --- Gummy Goodness Events (Stage 8: 50–100 scale, never automatic Coins, always recorded reason & parent) ---
-export async function recordGoodnessEvent(
+// --- Hero Score (Levels 1..5, 4 green thumbs per level, permanent history, zero hidden counters, no Coins) ---
+export async function recordHeroThumb(
   familyId: string,
   ownerId: string,
   child: ChildProfile,
   input: {
-    category: GoodnessCategory;
-    delta: number;
-    title: string;
+    direction: HeroThumbDirection;
+    reason: string;
     note?: string;
     recordedBy?: string;
     recordedDate?: string;
-    relatedEventId?: string;
   }
-): Promise<{ scoreBefore: number; scoreAfter: number; appliedDelta: number }> {
-  const cleanTitle = clampStr(input.title, 100);
-  if (!cleanTitle) {
-    throw new LedgerValidationError('Please record a clear reason for every Goodness change.');
+): Promise<{
+  levelBefore: HeroLevel;
+  thumbsBefore: number;
+  levelAfter: HeroLevel;
+  thumbsAfter: number;
+  changed: boolean;
+}> {
+  const cleanReason = clampStr(input.reason, 120);
+  if (!cleanReason) {
+    throw new LedgerValidationError('Please record a clear reason for every Hero Score thumb.');
   }
-  const rawDelta = Math.round(Number(input.delta));
-  if (!Number.isFinite(rawDelta) || rawDelta === 0) {
-    throw new LedgerValidationError('Goodness change must be a non-zero whole number.');
-  }
-  const boundedDelta = Math.max(-25, Math.min(25, rawDelta));
+  const direction: HeroThumbDirection = input.direction === 'down' ? 'down' : 'up';
   const childRef = doc(db, 'families', familyId, 'children', child.id);
-  const eventId = makeId('ge');
-  const eventRef = doc(db, 'families', familyId, 'goodnessEvents', eventId);
+  const eventId = makeId('he');
+  const eventRef = doc(db, 'families', familyId, 'heroEvents', eventId);
   const recordedBy = cleanAuthBy(input.recordedBy || 'Parent');
   const recordedDate =
     input.recordedDate && /^\d{4}-\d{2}-\d{2}$/.test(input.recordedDate)
@@ -4518,39 +4520,44 @@ export async function recordGoodnessEvent(
         throw new LedgerValidationError('Child profile could not be found.');
       }
       const liveChild = childSnap.data() as Omit<ChildProfile, 'id'>;
-      const calc = applyGoodnessDelta(liveChild.goodnessScore, boundedDelta);
+      const current = getHeroState(liveChild);
+      const next = applyHeroThumb(current, direction);
 
-      tx.update(childRef, {
-        goodnessScore: calc.scoreAfter,
-        updatedAt: serverTimestamp(),
-      });
+      // Only write heroLevel and heroThumbs — never hidden counters or Coins
+      if (next.changed) {
+        tx.update(childRef, {
+          heroLevel: next.levelAfter,
+          heroThumbs: next.thumbsAfter,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
-      const eventPayload: Record<string, unknown> = {
+      tx.set(eventRef, {
         ownerId,
         childId: child.id,
-        category: input.category,
-        delta: calc.appliedDelta !== 0 ? calc.appliedDelta : boundedDelta,
-        scoreBefore: calc.scoreBefore,
-        scoreAfter: calc.scoreAfter,
-        title: cleanTitle,
+        direction: next.direction,
+        reason: cleanReason,
         note: clampStr(input.note || '', 200),
+        levelBefore: next.levelBefore,
+        thumbsBefore: next.thumbsBefore,
+        levelAfter: next.levelAfter,
+        thumbsAfter: next.thumbsAfter,
+        changed: next.changed,
         recordedBy,
         recordedDate,
         createdAt: serverTimestamp(),
-      };
-      if (input.relatedEventId) {
-        eventPayload.relatedEventId = clampStr(input.relatedEventId, 128);
-      }
+      });
 
-      tx.set(eventRef, eventPayload);
       return {
-        scoreBefore: calc.scoreBefore,
-        scoreAfter: calc.scoreAfter,
-        appliedDelta: calc.appliedDelta,
+        levelBefore: next.levelBefore,
+        thumbsBefore: next.thumbsBefore,
+        levelAfter: next.levelAfter,
+        thumbsAfter: next.thumbsAfter,
+        changed: next.changed,
       };
     });
   } catch (err) {
     if (err instanceof LedgerValidationError) throw err;
-    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/goodnessEvents/${eventId}`);
+    handleFirestoreError(err, OperationType.WRITE, `families/${familyId}/heroEvents/${eventId}`);
   }
 }

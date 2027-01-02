@@ -226,14 +226,9 @@ export function calculateJobPayout(params: {
     storedBoostVal = rawBoostVal;
   }
 
-  const multiplier =
-    typeof params.goodnessMultiplier === 'number' && Number.isFinite(params.goodnessMultiplier) && params.goodnessMultiplier > 0
-      ? params.goodnessMultiplier
-      : 1;
-
   const calculatedRewardCoins = Math.max(
     0,
-    Math.min(1000000, Math.round((base + boostCoins) * multiplier))
+    Math.min(1000000, Math.round(base + boostCoins))
   );
 
   const hasOverride =

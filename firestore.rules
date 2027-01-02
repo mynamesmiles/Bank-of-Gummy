@@ -103,12 +103,23 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidHeroShopDiscounts(d) {
+      return d is map
+        && d.keys().hasAll(['1', '2', '3', '4', '5'])
+        && d.keys().hasOnly(['1', '2', '3', '4', '5'])
+        && isValidIntRange(d['1'], 0, 100000)
+        && isValidIntRange(d['2'], 0, 100000)
+        && isValidIntRange(d['3'], 0, 100000)
+        && isValidIntRange(d['4'], 0, 100000)
+        && isValidIntRange(d['5'], 0, 100000);
+    }
+
     function isValidFamilyUpdate(data) {
       return data.keys().hasAll(['ownerId', 'name', 'parentDisplayName', 'currencyName', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'ownerId', 'name', 'parentDisplayName', 'currencyName', 'parentPin', 'timezone',
           'schemaVersion', 'inactivityTimeoutMinutes', 'parents', 'starSavingOptions',
-          'weeklyAdventureOffer', 'createdAt', 'updatedAt'
+          'weeklyAdventureOffer', 'heroShopDiscounts', 'createdAt', 'updatedAt'
         ])
         && isOwnerField(data)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
@@ -121,6 +132,7 @@ service cloud.firestore {
         && (!('parents' in data) || (data.parents is list && data.parents.size() <= 10))
         && (!('starSavingOptions' in data) || (data.starSavingOptions is list && data.starSavingOptions.size() <= 12))
         && (!('weeklyAdventureOffer' in data) || data.weeklyAdventureOffer == null || isValidWeeklyAdventureOffer(data.weeklyAdventureOffer))
+        && (!('heroShopDiscounts' in data) || isValidHeroShopDiscounts(data.heroShopDiscounts))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -141,12 +153,13 @@ service cloud.firestore {
 
     function isValidChild(data) {
       return data.keys().hasAll([
-          'ownerId', 'name', 'avatarColor', 'age', 'coinBalance', 'goodnessScore',
+          'ownerId', 'name', 'avatarColor', 'age', 'coinBalance',
           'allowanceAmount', 'allowanceDay', 'nextAllowanceDate',
           'goalTitle', 'goalTargetCoins', 'goalShopItemId', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'ownerId', 'name', 'avatarColor', 'age', 'coinBalance', 'goodnessScore',
+          'heroLevel', 'heroThumbs',
           'allowanceAmount', 'allowanceDay', 'nextAllowanceDate',
           'goalTitle', 'goalTargetCoins', 'goalShopItemId', 'status', 'lastLedgerSeq',
           'allowances', 'createdAt', 'updatedAt'
@@ -156,7 +169,9 @@ service cloud.firestore {
         && data.avatarColor in ['emerald', 'coral', 'indigo', 'amber', 'teal', 'plum']
         && isValidIntRange(data.age, 1, 21)
         && isValidIntRange(data.coinBalance, 0, 1000000)
-        && isValidIntRange(data.goodnessScore, 0, 100)
+        && (!('goodnessScore' in data) || isValidIntRange(data.goodnessScore, 0, 100))
+        && (!('heroLevel' in data) || isValidIntRange(data.heroLevel, 1, 5))
+        && (!('heroThumbs' in data) || isValidIntRange(data.heroThumbs, 0, 4))
         && isValidIntRange(data.allowanceAmount, 0, 10000)
         && data.allowanceDay in ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
         && isValidDateStr(data.nextAllowanceDate)
@@ -175,7 +190,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'childId', 'character', 'type', 'amountCoins', 'balanceBefore', 'balanceAfter',
           'title', 'note', 'authorizedBy', 'relatedEventId', 'scheduledDate',
-          'reversesTxId', 'creditsTxId', 'ledgerSeq', 'processedAtIso', 'createdAt'
+          'reversesTxId', 'creditsTxId', 'ledgerSeq', 'processedAtIso',
+          'originalPriceCoins', 'discountCoins', 'finalPriceCoins', 'createdAt'
         ])
         && isOwnerField(data)
         && isValidId(data.childId)
@@ -201,6 +217,9 @@ service cloud.firestore {
         && (!('creditsTxId' in data) || isValidId(data.creditsTxId))
         && (!('ledgerSeq' in data) || isValidIntRange(data.ledgerSeq, 1, 100000000))
         && (!('processedAtIso' in data) || (data.processedAtIso is string && data.processedAtIso.size() <= 40))
+        && (!('originalPriceCoins' in data) || isValidIntRange(data.originalPriceCoins, 0, 1000000))
+        && (!('discountCoins' in data) || isValidIntRange(data.discountCoins, 0, 1000000))
+        && (!('finalPriceCoins' in data) || isValidIntRange(data.finalPriceCoins, 0, 1000000))
         && data.createdAt is timestamp;
     }
 
@@ -337,7 +356,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'ownerId', 'childId', 'shopItemId', 'title', 'category',
-          'quotedPriceCoins', 'discountPercent', 'wishNote', 'status', 'decisionNote',
+          'quotedPriceCoins', 'discountPercent',
+          'originalPriceCoins', 'discountCoins', 'finalPriceCoins',
+          'wishNote', 'status', 'decisionNote',
           'paidTxId', 'refundTxId', 'deductedCoins',
           'alternativeTitle', 'alternativePriceCoins', 'alternativeNote',
           'processedAtIso', 'createdAt', 'updatedAt'
@@ -349,6 +370,9 @@ service cloud.firestore {
         && isValidShopCategory(data.category)
         && isValidIntRange(data.quotedPriceCoins, 0, 1000000)
         && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 50
+        && (!('originalPriceCoins' in data) || isValidIntRange(data.originalPriceCoins, 0, 1000000))
+        && (!('discountCoins' in data) || isValidIntRange(data.discountCoins, 0, 1000000))
+        && (!('finalPriceCoins' in data) || isValidIntRange(data.finalPriceCoins, 0, 1000000))
         && data.wishNote is string && data.wishNote.size() <= 220
         && data.status in ['pending', 'approved', 'declined', 'cancelled']
         && data.decisionNote is string && data.decisionNote.size() <= 200
@@ -495,6 +519,31 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidHeroEvent(data) {
+      return data.keys().hasAll([
+          'ownerId', 'childId', 'direction', 'reason', 'note',
+          'levelBefore', 'thumbsBefore', 'levelAfter', 'thumbsAfter', 'changed', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'childId', 'direction', 'reason', 'note',
+          'levelBefore', 'thumbsBefore', 'levelAfter', 'thumbsAfter', 'changed',
+          'recordedBy', 'recordedDate', 'createdAt'
+        ])
+        && isOwnerField(data)
+        && isValidId(data.childId)
+        && data.direction in ['up', 'down']
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 120
+        && data.note is string && data.note.size() <= 200
+        && isValidIntRange(data.levelBefore, 1, 5)
+        && isValidIntRange(data.thumbsBefore, 0, 4)
+        && isValidIntRange(data.levelAfter, 1, 5)
+        && isValidIntRange(data.thumbsAfter, 0, 4)
+        && data.changed is bool
+        && (!('recordedBy' in data) || (data.recordedBy is string && data.recordedBy.size() <= 80))
+        && (!('recordedDate' in data) || isValidDateStr(data.recordedDate))
+        && data.createdAt is timestamp;
+    }
+
     // --- Family Root ---
     match /families/{familyId} {
       allow get: if isVerified() && isValidId(familyId) && existing().ownerId == request.auth.uid;
@@ -516,7 +565,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'parentDisplayName', 'currencyName', 'timezone',
           'inactivityTimeoutMinutes', 'parentPin', 'parents', 'starSavingOptions',
-          'weeklyAdventureOffer', 'updatedAt'
+          'weeklyAdventureOffer', 'heroShopDiscounts', 'updatedAt'
         ]);
       allow delete: if false;
 
@@ -586,7 +635,11 @@ service cloud.firestore {
             // Legacy action compatibility
             || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'nextAllowanceDate', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'updatedAt'])
-            // Action: Update Goodness Score (Stage 8 enforces 50..100 on goodnessScore update)
+            // Action: Update Hero Score (Levels 1..5, 0..4 green thumbs, zero hidden counters)
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['heroLevel', 'heroThumbs', 'updatedAt'])
+              && (!('heroLevel' in incoming()) || isValidIntRange(incoming().heroLevel, 1, 5))
+              && (!('heroThumbs' in incoming()) || isValidIntRange(incoming().heroThumbs, 0, 4)))
+            // Legacy action compatibility: Update Goodness Score (Stage 8 enforces 50..100 on goodnessScore update)
             || (incoming().diff(existing()).affectedKeys().hasOnly(['goodnessScore', 'updatedAt'])
               && isValidIntRange(incoming().goodnessScore, 50, 100))
             // Action: Update Current Goal
@@ -798,12 +851,20 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && isFamilyOwner(familyId)
           && (
-            // Action: Parent approves, declines, or cancels (optionally pricing a custom wish, refunding, or offering an alternative)
+            // Action: Parent approves, declines, or cancels (optionally offering an alternative); locked prices on pre-paid requests stay immutable
             incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'quotedPriceCoins', 'discountPercent', 'decisionNote',
               'refundTxId', 'alternativeTitle', 'alternativePriceCoins',
               'alternativeNote', 'processedAtIso', 'updatedAt'
             ])
+            // Action: Parent prices and approves an unpaid custom wish, recording original/discount/final coins
+            || ((!('deductedCoins' in existing()) || existing().deductedCoins == 0)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'quotedPriceCoins', 'discountPercent',
+                'originalPriceCoins', 'discountCoins', 'finalPriceCoins',
+                'decisionNote', 'refundTxId', 'alternativeTitle',
+                'alternativePriceCoins', 'alternativeNote', 'processedAtIso', 'updatedAt'
+              ]))
           );
         allow delete: if isVerified() && isValidId(familyId) && isValidId(reqId) && existing().ownerId == request.auth.uid && existing().status == 'pending' && isFamilyOwner(familyId);
       }
@@ -919,13 +980,26 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // --- Immutable Gummy Goodness Log ---
+      // --- Immutable Gummy Goodness Log (legacy read-only history) ---
       match /goodnessEvents/{eventId} {
         allow get: if isVerified() && isValidId(familyId) && isValidId(eventId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
         allow list: if isVerified() && existing().ownerId == request.auth.uid;
         allow create: if isVerified()
           && isValidId(familyId) && isValidId(eventId)
           && isValidGoodnessEvent(incoming())
+          && incoming().createdAt == request.time
+          && isFamilyOwner(familyId)
+          && childExists(familyId, incoming().childId);
+        allow update, delete: if false;
+      }
+
+      // --- Immutable Hero Score Thumb Log ---
+      match /heroEvents/{eventId} {
+        allow get: if isVerified() && isValidId(familyId) && isValidId(eventId) && existing().ownerId == request.auth.uid && isFamilyOwner(familyId);
+        allow list: if isVerified() && existing().ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(familyId) && isValidId(eventId)
+          && isValidHeroEvent(incoming())
           && incoming().createdAt == request.time
           && isFamilyOwner(familyId)
           && childExists(familyId, incoming().childId);

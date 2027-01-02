@@ -92,6 +92,7 @@ async function main() {
       commitments: [],
       concerns: [],
       goodnessEvents: [],
+      heroEvents: [],
     },
     '2027-01-01T12:00:00.000Z'
   );

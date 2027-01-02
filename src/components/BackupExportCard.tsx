@@ -39,7 +39,7 @@ export const BackupExportCard: React.FC<BackupExportCardProps> = ({
           Verified family backup
         </h2>
         <p className="text-sm text-[#5B615C] mt-1">
-          Download a JSON snapshot of your family profile, children, ledger, jobs, bills, savings, shop items, requests, adventures, commitments, concerns, and Goodness events. PIN hashes and secrets are never included.
+          Download a JSON snapshot of your family profile, children, ledger, jobs, bills, savings, shop items, requests, adventures, commitments, concerns, Hero Score events, and historical Goodness records. PIN hashes and secrets are never included.
         </p>
       </div>
 

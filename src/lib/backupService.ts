@@ -14,6 +14,7 @@ const BACKUP_SUBCOLLECTIONS = [
   'commitments',
   'concerns',
   'goodnessEvents',
+  'heroEvents',
 ] as const;
 
 const FORBIDDEN_SECRET_KEYS = new Set(['pinHash', 'pinSalt', 'parentPin', 'pinCredentials']);

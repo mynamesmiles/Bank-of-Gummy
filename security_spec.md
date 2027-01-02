@@ -25,10 +25,12 @@
    - **Deterministic reversal ID**: `type == 'reversal'` requires `txId == 'rev_' + reversesTxId`, requires the original transaction to exist, and forbids reversing another reversal. Combined with `allow update, delete: if false;`, double reversals are prevented at the database-rules level.
    - **Deterministic opening-balance ID**: `type == 'opening_balance'` requires `txId == 'opening_' + childId`, `amountCoins > 0`, and `balanceBefore == 0`, preventing duplicate opening-balance entries on child initialization.
    - **Honest limitation**: Because there are no Cloud Functions / Admin SDK and one parent Google account handles both Parent and Child Mode on shared devices, manual-adjustment UI separation is app-level rather than database-level RBAC.
-9. **Stage 8 Goodness invariants**:
-   - Goodness scores start at 50 and are strictly clamped to `50..100` on every new `goodnessEvents` record (`scoreAfter in 50..100`, `delta in -25..25 && delta != 0`, non-empty reason `title`).
-   - `goodnessEvents` are append-only immutable (`allow update, delete: if false;`) and never create Coin transactions.
-   - `savings.goodnessBonusPercent` (`0..30`, numeric) and `shopRequests.discountPercent` (`0..50`, numeric) allow `0.2%` Goodness step increments.
+9. **Hero Score invariants (replaces numerical Goodness bonuses/reductions)**:
+   - Children store only `heroLevel` (`1..5`) and `heroThumbs` (`0..4`) — no hidden progress counters. Existing children without these fields default to Level 1 with 0 thumbs; legacy `goodnessScore` is optional and never carried over.
+   - `heroEvents` is append-only immutable (`allow update, delete: if false;`), requires `direction in ['up', 'down']`, non-empty `reason` (`1..120`), `levelBefore`/`levelAfter` (`1..5`), `thumbsBefore`/`thumbsAfter` (`0..4`), `changed` bool, and never creates Coin transactions. Legacy `goodnessEvents` remains preserved read-only (`allow update, delete: if false;`).
+   - `families.heroShopDiscounts` validates fixed integer Coin discounts (`0..100000`) for keys `'1'..'5'`.
+   - `transactions` and `shopRequests` optionally store locked `originalPriceCoins`, `discountCoins`, `finalPriceCoins` (`0..1000000`). Pre-paid `shopRequests` (`deductedCoins > 0`) cannot have their locked price fields altered on update.
+   - Numerical Goodness bonuses and reductions are removed from Jobs, Star Savings, Shop, and Judge. Hero Score affects only Shop discounts.
 10. **Stage 8 Gummy Judge & Family Commitment invariants**:
    - `concerns` are never deletable (`allow delete: if false;`).
    - Parents may decide open cases and edit/amend resolved cases (including child complaints); `auditTrail` is bounded (`<= 20`) and cannot shrink on update (`incoming.auditTrail.size() >= existing.auditTrail.size()` unless already at cap 20).

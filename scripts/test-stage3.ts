@@ -516,12 +516,12 @@ async function run() {
     assert.ok(job.approvedAtIso);
   });
 
-  // 12. Future Goodness extension hook works cleanly when explicitly passed
-  await test('calculateJobPayout defaults goodnessMultiplier to 1 and exposes future hook', () => {
+  // 12. Numerical Goodness bonuses are removed from Jobs (even if legacy goodnessMultiplier is passed)
+  await test('calculateJobPayout ignores goodnessMultiplier and applies zero Goodness bonus', () => {
     const stage3 = calculateJobPayout({ baseRewardCoins: 10 });
     assert.equal(stage3.finalRewardCoins, 10);
-    const future = calculateJobPayout({ baseRewardCoins: 10, goodnessMultiplier: 1.2 });
-    assert.equal(future.finalRewardCoins, 12);
+    const ignored = calculateJobPayout({ baseRewardCoins: 10, goodnessMultiplier: 1.2 });
+    assert.equal(ignored.finalRewardCoins, 10);
   });
 
   // 13. Sweet Boosts (double & fixed +X Coins)

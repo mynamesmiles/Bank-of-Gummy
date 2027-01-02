@@ -46,11 +46,7 @@ import {
   loadParentDrafts,
   saveParentDraft,
 } from '../lib/devicePrefs';
-import {
-  getGoodnessBenefits,
-  getJobGoodnessBonusPercent,
-  getJobGoodnessMultiplier,
-} from '../lib/goodness';
+import { getHeroState } from '../lib/heroScore';
 import {
   calculateJobPayout,
   describeRecurrence,
@@ -87,6 +83,7 @@ import {
   Family,
   GoodnessEvent,
   GummyJob,
+  HeroEvent,
   JobRecurrenceType,
   MiniBill,
   ModernShopCategory,
@@ -99,6 +96,7 @@ import {
 } from '../types';
 import { BackupExportCard } from './BackupExportCard';
 import { DeviceSetupCard } from './DeviceSetupCard';
+import { HeroTrack } from './HeroTrack';
 import { ManualAdjustmentCard } from './ManualAdjustmentCard';
 import { ParentAdventuresSection } from './ParentAdventuresSection';
 import { ParentGoodnessJudgeSection } from './ParentGoodnessJudgeSection';
@@ -123,6 +121,7 @@ interface ParentConsoleProps {
   adventures: Adventure[];
   commitments: Commitment[];
   concerns: FairnessConcern[];
+  heroEvents: HeroEvent[];
   goodnessEvents: GoodnessEvent[];
   devicePrefs: DevicePreferences;
   onSaveDevicePrefs: (prefs: {
@@ -167,6 +166,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
   adventures,
   commitments,
   concerns,
+  heroEvents,
   goodnessEvents,
   devicePrefs,
   onSaveDevicePrefs,
@@ -520,7 +520,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
             {family.name}
           </h1>
           <p className="text-sm text-[#5B615C] mt-1">
-            Manage allowances, Gummy Jobs, Mini-Bills, Shop rewards, Goodness, and Judge decisions.
+            Manage allowances, Gummy Jobs, Mini-Bills, Shop rewards, Hero Score, and Judge decisions.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -531,7 +531,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                 ['ledger', 'Ledger'],
                 ['jobs', 'Jobs & Bills'],
                 ['shop', 'Shop & Adventures'],
-                ['goodness', 'Goodness & Judge'],
+                ['goodness', 'Hero Score & Judge'],
                 ['family', 'Family'],
               ] as [ParentTab, string][]
             ).map(([key, label]) => (
@@ -604,12 +604,10 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                   const overrideRaw = approvalOverrides[job.id];
                   const hasOverride =
                     overrideRaw !== undefined && overrideRaw.trim() !== '';
-                  const jobGoodnessBonusPct = getJobGoodnessBonusPercent(ch.goodnessScore);
                   const calc = calculateJobPayout({
                     baseRewardCoins: job.rewardCoins,
                     sweetBoostType: boostState.type,
                     sweetBoostValue: Number(boostState.value) || 0,
-                    goodnessMultiplier: getJobGoodnessMultiplier(ch.goodnessScore),
                     overrideRewardCoins: hasOverride ? Number(overrideRaw) : null,
                   });
                   const isRejecting = rejectingJobId === job.id;
@@ -632,7 +630,6 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                             {describeRecurrence(job)}
                             {job.dueDate ? ` · Due ${formatShortDate(job.dueDate)}` : ''}
                             {job.submittedAtIso ? ` · Submitted ${formatIsoMoment(job.submittedAtIso)}` : ''}
-                            {jobGoodnessBonusPct > 0 ? ` · +${jobGoodnessBonusPct}% Goodness` : ''}
                           </p>
                         </div>
                         <p className="text-sm font-semibold text-[#1B6F50] tabular-nums whitespace-nowrap">
@@ -868,11 +865,19 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                           <p className="text-xs text-[#5B615C] tabular-nums">
                             {ch.name} (has {ch.coinBalance} {family.currencyName}) · {normalizeShopCategory(req.category)}
                             {alreadyDeducted > 0
-                              ? ` · ${alreadyDeducted} ${family.currencyName} already deducted`
+                              ? ` · ${alreadyDeducted} ${family.currencyName} locked & deducted`
                               : req.shopItemId
                               ? ' · Unpaid / free'
                               : ' · Custom wish (0 deducted yet)'}
                           </p>
+                          {typeof req.originalPriceCoins === 'number' &&
+                            req.shopItemId &&
+                            req.originalPriceCoins > 0 && (
+                              <p className="text-xs text-[#5B615C] tabular-nums mt-0.5">
+                                Original {req.originalPriceCoins} · Discount -{req.discountCoins ?? 0} · Final{' '}
+                                <strong>{req.finalPriceCoins ?? alreadyDeducted}</strong> {family.currencyName} (locked)
+                              </p>
+                            )}
                           {req.wishNote && (
                             <p className="text-xs text-[#7A807A] mt-1">“{req.wishNote}”</p>
                           )}
@@ -921,12 +926,14 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                           type="number"
                           min={0}
                           max={100000}
-                          value={priceInput}
+                          disabled={alreadyDeducted > 0}
+                          title={alreadyDeducted > 0 ? 'Locked at request time' : 'Set price for wish'}
+                          value={alreadyDeducted > 0 ? String(alreadyDeducted) : priceInput}
                           onChange={(e) =>
                             setReqPrices((p) => ({ ...p, [req.id]: e.target.value }))
                           }
                           placeholder="Coins"
-                          className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums"
+                          className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums disabled:bg-[#F3F1EC] disabled:text-[#7A807A]"
                         />
                         <input
                           type="text"
@@ -2287,7 +2294,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                   Star Savings options
                 </h2>
                 <p className="text-xs text-[#5B615C] mt-0.5">
-                  Configure fixed-term multipliers (no compounding). At maturity, Goodness adds 0% to 10% to profit only (50 = 0%, 100 = 10%, +0.2% per point).
+                  Configure fixed-term multipliers (no compounding). Each contract locks its exact multiplier when started.
                 </p>
               </div>
               <button
@@ -2779,7 +2786,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
         </div>
       )}
 
-      {/* GOODNESS & JUDGE */}
+      {/* HERO SCORE & JUDGE */}
       {tab === 'goodness' && (
         <ParentGoodnessJudgeSection
           family={family}
@@ -2789,6 +2796,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
           childrenList={childrenList}
           commitments={commitments}
           concerns={concerns}
+          heroEvents={heroEvents}
           goodnessEvents={goodnessEvents}
           busyKey={busyKey}
           run={run}
@@ -3017,7 +3025,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
               <ul className="divide-y divide-[#E5E1D8]">
                 {activeChildren.map((ch) => {
                   const swatch = AVATAR_SWATCHES[ch.avatarColor] || AVATAR_SWATCHES.emerald;
-                  const g = getGoodnessBenefits(ch.goodnessScore);
+                  const hero = getHeroState(ch);
                   const hasPin = credMap.has(ch.id);
                   const isEditing = editingChildId === ch.id;
                   const isResettingPin = pinResetChildId === ch.id;
@@ -3031,7 +3039,7 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                           >
                             {ch.name.charAt(0).toUpperCase()}
                           </span>
-                          <div>
+                          <div className="space-y-1">
                             <p className="text-sm font-semibold text-[#1F2320]">
                               {ch.name}, age {ch.age}{' '}
                               <span className="text-xs font-normal text-[#7A807A]">
@@ -3039,8 +3047,9 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                               </span>
                             </p>
                             <p className="text-xs text-[#5B615C] tabular-nums">
-                              {ch.coinBalance} {family.currencyName} · Goodness {ch.goodnessScore} ({g.tierName}) · {ch.allowanceAmount} every {ch.allowanceDay}
+                              {ch.coinBalance} {family.currencyName} · {ch.allowanceAmount} every {ch.allowanceDay}
                             </p>
+                            <HeroTrack level={hero.level} thumbs={hero.thumbs} size="compact" />
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -3290,13 +3299,16 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                   Archived children (history preserved)
                 </h4>
                 <ul className="divide-y divide-[#E5E1D8]">
-                  {archivedChildren.map((ch) => (
+                  {archivedChildren.map((ch) => {
+                    const hero = getHeroState(ch);
+                    return (
                     <li key={ch.id} className="py-2.5 flex items-center justify-between gap-4">
-                      <div>
+                      <div className="space-y-1">
                         <p className="text-sm font-medium text-[#5B615C]">{ch.name}</p>
                         <p className="text-xs text-[#7A807A] tabular-nums">
-                          {ch.coinBalance} {family.currencyName} · Goodness {ch.goodnessScore}
+                          {ch.coinBalance} {family.currencyName}
                         </p>
+                        <HeroTrack level={hero.level} thumbs={hero.thumbs} size="compact" />
                       </div>
                       <button
                         type="button"
@@ -3313,7 +3325,8 @@ export const ParentConsole: React.FC<ParentConsoleProps> = ({
                         Restore
                       </button>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               </div>
             )}

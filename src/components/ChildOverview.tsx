@@ -3,7 +3,8 @@ import { ArrowRight, Check, Target } from 'lucide-react';
 import { ASSETS } from '../lib/assets';
 import { updateChildGoal } from '../lib/bankService';
 import { daysUntil, formatShortDate, todayIso } from '../lib/dates';
-import { clampGoodnessScore, getGoodnessBenefits } from '../lib/goodness';
+import { getHeroShopDiscountCoins, getHeroState } from '../lib/heroScore';
+import { HeroTrack } from './HeroTrack';
 import {
   buildComingUpEvents,
   calculateGoalProgressPercent,
@@ -36,6 +37,7 @@ interface ChildOverviewProps {
   adventures: Adventure[];
   commitments: Commitment[];
   concerns: FairnessConcern[];
+  heroShopDiscounts?: import('../types').HeroShopDiscounts;
   readOnlyPreview?: boolean;
   onNavigate: (tab: ActiveTab) => void;
 }
@@ -52,6 +54,7 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
   adventures,
   commitments,
   concerns,
+  heroShopDiscounts,
   readOnlyPreview = false,
   onNavigate,
 }) => {
@@ -61,8 +64,8 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
   const [savingGoal, setSavingGoal] = useState(false);
   const [showAllComingUp, setShowAllComingUp] = useState(false);
 
-  const clampedScore = clampGoodnessScore(child.goodnessScore);
-  const goodness = getGoodnessBenefits(clampedScore);
+  const hero = getHeroState(child);
+  const shopDiscountCoins = getHeroShopDiscountCoins(hero.level, heroShopDiscounts);
   const childJobs = useMemo(
     () =>
       jobs.filter(
@@ -278,57 +281,40 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
           </div>
         </div>
 
-        {/* Gummy Goodness Card */}
+        {/* Hero Score Card */}
         <div className="lg:col-span-5 bg-white border border-[#E5E1D8] rounded-2xl p-6 sm:p-8 flex flex-col justify-between">
           <div className="flex items-start gap-4">
             <div className="w-20 h-20 rounded-xl overflow-hidden border border-[#E5E1D8] bg-[#F9F8F5] shrink-0">
               <SafeImage
                 src={ASSETS.goodness}
-                alt="Gummy Goodness heart emblem"
-                fallbackTitle="Goodness"
+                alt="Hero Score heart emblem"
+                fallbackTitle="Hero Score"
                 className="w-full h-full object-cover"
               />
             </div>
             <div>
-              <p className="text-xs font-medium text-[#9F6313] mb-0.5">Gummy Goodness</p>
+              <p className="text-xs font-medium text-[#1B6F50] mb-0.5">Hero Score</p>
               <h2 className="font-display text-2xl font-semibold text-[#1F2320]">
-                {goodness.tierName}
+                {hero.name}
               </h2>
-              <p className="font-mono text-sm text-[#5B615C] tabular-nums mt-0.5">
-                Score {clampedScore} / 100
+              <p className="text-xs text-[#5B615C] mt-0.5">
+                Level {hero.level} of 5
               </p>
             </div>
           </div>
 
-          <div className="my-5">
-            <div className="h-2 w-full rounded-full bg-[#FBF3E2] overflow-hidden mb-2">
-              <div
-                className="h-full rounded-full bg-[#9F6313] transition-transform duration-300 origin-left"
-                style={{ transform: `scaleX(${Math.max(0.03, (clampedScore - 50) / 50)})` }}
-              />
-            </div>
-            <p className="text-xs text-[#5B615C] leading-relaxed">{goodness.description}</p>
+          <div className="my-5 space-y-3">
+            <HeroTrack level={hero.level} thumbs={hero.thumbs} size="lg" showLabel={false} />
+            <p className="text-xs text-[#5B615C] leading-relaxed">
+              Four green thumbs up move you up a level. Hero Score reflects kindness, honesty, and trust — never bought with Coins.
+            </p>
           </div>
 
-          <div className="pt-4 border-t border-[#E5E1D8] grid grid-cols-3 gap-3 text-center">
-            <div>
-              <p className="font-mono text-sm font-semibold text-[#1B6F50] tabular-nums">
-                +{goodness.starBonusPercent}%
-              </p>
-              <p className="text-[11px] text-[#5B615C]">Star profit</p>
-            </div>
-            <div>
-              <p className="font-mono text-sm font-semibold text-[#B8424D] tabular-nums">
-                {goodness.shopDiscountPercent}% off
-              </p>
-              <p className="text-[11px] text-[#5B615C]">Shop price</p>
-            </div>
-            <div>
-              <p className="font-mono text-sm font-semibold text-[#9F6313] tabular-nums">
-                +{goodness.jobBonusPercent}%
-              </p>
-              <p className="text-[11px] text-[#5B615C]">Job bonus</p>
-            </div>
+          <div className="pt-4 border-t border-[#E5E1D8] flex items-center justify-between text-xs">
+            <span className="text-[#5B615C]">Gummy Shop discount</span>
+            <span className="font-mono font-semibold text-[#1B6F50] tabular-nums">
+              {shopDiscountCoins > 0 ? `${shopDiscountCoins} ${currencyName} off` : 'Normal price'}
+            </span>
           </div>
         </div>
       </section>
@@ -529,7 +515,7 @@ export const ChildOverview: React.FC<ChildOverviewProps> = ({
               Gummy Judge
               <ArrowRight className="w-4 h-4 text-[#7A807A] group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
             </h3>
-            <p className="text-xs text-[#5B615C] truncate">Promises, concerns & Goodness</p>
+            <p className="text-xs text-[#5B615C] truncate">Promises, concerns & Hero Score</p>
           </div>
         </button>
       </section>

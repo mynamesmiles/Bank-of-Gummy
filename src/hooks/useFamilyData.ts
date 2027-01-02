@@ -12,6 +12,7 @@ import {
   Family,
   GoodnessEvent,
   GummyJob,
+  HeroEvent,
   MiniBill,
   PinCredential,
   ShopItem,
@@ -34,6 +35,7 @@ export interface HouseholdState {
   commitments: Commitment[];
   concerns: FairnessConcern[];
   goodnessEvents: GoodnessEvent[];
+  heroEvents: HeroEvent[];
   loadingFamilies: boolean;
   loadingData: boolean;
   dataError: string | null;
@@ -57,6 +59,7 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [concerns, setConcerns] = useState<FairnessConcern[]>([]);
   const [goodnessEvents, setGoodnessEvents] = useState<GoodnessEvent[]>([]);
+  const [heroEvents, setHeroEvents] = useState<HeroEvent[]>([]);
 
   // 1. Discover user's family
   useEffect(() => {
@@ -112,6 +115,7 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
       setCommitments([]);
       setConcerns([]);
       setGoodnessEvents([]);
+      setHeroEvents([]);
       setLoadingData(false);
       return;
     }
@@ -119,7 +123,7 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
     setLoadingData(true);
     setDataError(null);
     let readyCount = 0;
-    const total = 12;
+    const total = 13;
     const markReady = () => {
       readyCount += 1;
       if (readyCount >= total) setLoadingData(false);
@@ -200,6 +204,12 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
         setGoodnessEvents,
         (a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt)
       ),
+      sub<HeroEvent>(
+        'heroEvents',
+        120,
+        setHeroEvents,
+        (a, b) => safeTimestampMs(b.createdAt) - safeTimestampMs(a.createdAt)
+      ),
     ];
 
     return () => {
@@ -222,6 +232,7 @@ export function useFamilyData(authReady: boolean, uid: string | null): Household
     commitments,
     concerns,
     goodnessEvents,
+    heroEvents,
     loadingFamilies,
     loadingData,
     dataError,

@@ -282,13 +282,15 @@ export interface StarContractPayoutResult {
  * Non-compounding fixed-term Star Savings calculation.
  * - Uses contract multiplier (or legacy baseRatePercent when multiplier is absent).
  * - Never forces a minimum 1-Coin profit when multiplier is 1.0×.
- * - If goodnessScoreAtMaturity is omitted/null (Stage 6 default), no Goodness bonus is applied.
+ * - Numerical Goodness maturity bonuses are removed; only flat contract terms apply.
  */
 export function calculateStarContractPayout(params: {
   principalCoins: number;
   multiplier?: number;
   baseRatePercent?: number;
+  /** Deprecated: ignored for all active/new calculations (Hero Score affects Shop discounts only). */
   goodnessScoreAtMaturity?: number | null;
+  /** Read-only fallback strictly for displaying legacy pre-Stage-6 matured historical records. */
   legacyLockedGoodnessBonusPercent?: number;
 }): StarContractPayoutResult {
   const principal = Math.max(0, Math.round(params.principalCoins));
@@ -298,27 +300,19 @@ export function calculateStarContractPayout(params: {
       : multiplierFromBaseRate(params.baseRatePercent ?? 0);
 
   const baseProfitCoins = Math.max(0, Math.round(principal * (multiplier - 1)));
-  const bonusPct =
-    params.goodnessScoreAtMaturity !== undefined
-      ? calculateStarGoodnessBonusPercent(params.goodnessScoreAtMaturity)
-      : 0;
-
-  // Legacy pre-Stage-6 contracts only keep their stored rate if multiplier is absent
+  // Preserve historical readout only for pre-Stage-6 legacy matured docs without multiplier
   const legacyBonusCoins =
     params.multiplier === undefined && (params.legacyLockedGoodnessBonusPercent ?? 0) > 0
       ? Math.max(0, Math.round((principal * (params.legacyLockedGoodnessBonusPercent ?? 0)) / 100))
       : 0;
 
-  const goodnessBonusOnProfitCoins =
-    bonusPct > 0 ? Math.round((baseProfitCoins * bonusPct) / 100) : legacyBonusCoins;
-
-  const totalProfitCoins = baseProfitCoins + goodnessBonusOnProfitCoins;
+  const totalProfitCoins = baseProfitCoins + legacyBonusCoins;
   return {
     principalCoins: principal,
     multiplier,
     baseProfitCoins,
-    goodnessBonusPercent: bonusPct,
-    goodnessBonusOnProfitCoins,
+    goodnessBonusPercent: 0,
+    goodnessBonusOnProfitCoins: legacyBonusCoins,
     totalProfitCoins,
     totalPayoutCoins: principal + totalProfitCoins,
   };
@@ -468,7 +462,7 @@ export function buildComingUpEvents(params: {
       }
     });
 
-  // Active Star Savings maturities (with estimated Goodness profit bonus at maturity)
+  // Active Star Savings maturities (fixed-term contract payout only — no Goodness bonus)
   savings
     .filter((s) => s.childId === child.id && s.status === 'active' && s.maturesDate)
     .forEach((s) => {
@@ -477,8 +471,6 @@ export function buildComingUpEvents(params: {
         principalCoins: s.principalCoins,
         multiplier: s.multiplier,
         baseRatePercent: s.baseRatePercent,
-        goodnessScoreAtMaturity: child.goodnessScore,
-        legacyLockedGoodnessBonusPercent: s.goodnessBonusPercent,
       });
       const overdue = diff <= 0;
       items.push({

@@ -84,6 +84,10 @@ export type GoodnessCategory =
   | 'Keeping Promises'
   | 'Consequence';
 
+export type HeroLevel = 1 | 2 | 3 | 4 | 5;
+export type HeroThumbDirection = 'up' | 'down';
+export type HeroShopDiscounts = Record<HeroLevel, number>;
+
 export type ChildStatus = 'active' | 'archived';
 export type DeviceRole = 'unset' | 'parent' | 'child';
 export type SessionMode = 'locked' | 'parent' | 'child';
@@ -152,6 +156,8 @@ export interface Family {
   starSavingOptions?: StarSavingOption[];
   /** Optional Stage 8 weekly 2-option Gummy Adventure offer state. */
   weeklyAdventureOffer?: WeeklyAdventureOffer | null;
+  /** Optional parent-configured fixed-Coin Gummy Shop discounts for Hero Score Levels 1–5. */
+  heroShopDiscounts?: HeroShopDiscounts;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -182,7 +188,12 @@ export interface ChildProfile {
   avatarColor: AvatarColor;
   age: number;
   coinBalance: number;
-  goodnessScore: number;
+  /** Legacy numerical Goodness field retained optional for pre-Hero-Score documents only. Never read for Hero Score. */
+  goodnessScore?: number;
+  /** Hero Score level (1..5). Missing values default to 1. */
+  heroLevel?: HeroLevel;
+  /** Hero Score filled green thumbs on current level's 4-space track (0..4). Missing values default to 0. */
+  heroThumbs?: number;
   allowanceAmount: number;
   allowanceDay: AllowanceDay;
   nextAllowanceDate: string;
@@ -223,6 +234,10 @@ export interface CoinTransaction {
   creditsTxId?: string;
   /** Monotonic per-child ledger sequence number (Stage 2). */
   ledgerSeq?: number;
+  /** Locked Shop purchase pricing recorded on shop_purchase transactions. */
+  originalPriceCoins?: number;
+  discountCoins?: number;
+  finalPriceCoins?: number;
   /** ISO-8601 UTC processing timestamp recorded alongside serverTimestamp(). */
   processedAtIso?: string;
   createdAt?: Timestamp | null;
@@ -334,6 +349,10 @@ export interface ShopRequest {
   wishNote: string;
   status: ShopRequestStatus;
   decisionNote: string;
+  /** Locked pricing captured when the request is submitted (Hero Score or catalogue changes never alter it). */
+  originalPriceCoins?: number;
+  discountCoins?: number;
+  finalPriceCoins?: number;
   /** Stage 7 immediate-deduction / refund / alternative fields. */
   paidTxId?: string;
   refundTxId?: string;
@@ -457,6 +476,23 @@ export interface GoodnessEvent {
   recordedBy?: string;
   recordedDate?: string;
   relatedEventId?: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface HeroEvent {
+  id: string;
+  ownerId: string;
+  childId: string;
+  direction: HeroThumbDirection;
+  reason: string;
+  note: string;
+  levelBefore: HeroLevel;
+  thumbsBefore: number;
+  levelAfter: HeroLevel;
+  thumbsAfter: number;
+  changed: boolean;
+  recordedBy: string;
+  recordedDate: string;
   createdAt?: Timestamp | null;
 }
 

@@ -8,7 +8,7 @@ import {
   updateChildGoal,
 } from '../lib/bankService';
 import { formatShortDate } from '../lib/dates';
-import { applyShopDiscount, getShopGoodnessDiscountPercent } from '../lib/goodness';
+import { calculateHeroShopPrice, getHeroShopDiscountCoins, getHeroState } from '../lib/heroScore';
 import {
   isChildEligibleForShopItem,
   isSafeImageUrl,
@@ -19,6 +19,7 @@ import {
 import {
   Adventure,
   ChildProfile,
+  HeroShopDiscounts,
   ModernShopCategory,
   ShopItem,
   ShopRequest,
@@ -35,6 +36,7 @@ interface ShopkeeperHubProps {
   shopRequests: ShopRequest[];
   adventures: Adventure[];
   weeklyAdventureOffer?: WeeklyAdventureOffer | null;
+  heroShopDiscounts?: HeroShopDiscounts;
   readOnlyPreview?: boolean;
   onNotice: (msg: string) => void;
 }
@@ -50,6 +52,7 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
   shopRequests,
   adventures,
   weeklyAdventureOffer = null,
+  heroShopDiscounts,
   readOnlyPreview = false,
   onNotice,
 }) => {
@@ -103,7 +106,8 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
     }
   };
 
-  const shopDiscountPct = getShopGoodnessDiscountPercent(child.goodnessScore);
+  const hero = getHeroState(child);
+  const heroLevelDiscount = getHeroShopDiscountCoins(hero.level, heroShopDiscounts);
   const offerForChild =
     weeklyAdventureOffer && (!weeklyAdventureOffer.childId || weeklyAdventureOffer.childId === child.id)
       ? weeklyAdventureOffer
@@ -134,9 +138,12 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
 
   const handleSetGoal = async (item: ShopItem) => {
     if (readOnlyPreview) return;
-    const price = item.isFree
-      ? 0
-      : applyShopDiscount(item.basePriceCoins, child.goodnessScore).finalPrice;
+    const price = calculateHeroShopPrice(
+      item.basePriceCoins,
+      hero.level,
+      heroShopDiscounts,
+      Boolean(item.isFree)
+    ).finalPriceCoins;
     setBusyId(`goal-${item.id}`);
     try {
       await updateChildGoal(familyId, child.id, item.title, price, item.id);
@@ -259,10 +266,10 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
       {section === 'shop' && (
         <section className="space-y-4">
           <p className="text-xs text-[#7A807A]">
-            When you request a paid reward, the Coin price is deducted straight away (refunded in full if declined or cancelled).
-            {shopDiscountPct > 0
-              ? ` Your Goodness currently gives a modest ${shopDiscountPct}% discount on paid catalogue rewards.`
-              : ''}
+            When you request a paid reward, the locked final price is deducted straight away (refunded in full if declined or cancelled).
+            {heroLevelDiscount > 0
+              ? ` Your Hero Level (${hero.name}) takes up to ${heroLevelDiscount} ${currencyName} off paid items (minimum 1 ${currencyName}).`
+              : ` Your Hero Level (${hero.name}) has 0 ${currencyName} Shop discount right now.`}
           </p>
           {activeItems.length === 0 ? (
             <div className="bg-white border border-[#E5E1D8] rounded-2xl p-8 text-center">
@@ -274,10 +281,13 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {activeItems.map((item) => {
                 const isFree = Boolean(item.isFree) || item.basePriceCoins === 0;
-                const discount = isFree
-                  ? { basePrice: 0, finalPrice: 0, discountPercent: 0, savedCoins: 0 }
-                  : applyShopDiscount(item.basePriceCoins, child.goodnessScore);
-                const price = discount.finalPrice;
+                const pricing = calculateHeroShopPrice(
+                  item.basePriceCoins,
+                  hero.level,
+                  heroShopDiscounts,
+                  isFree
+                );
+                const price = pricing.finalPriceCoins;
                 const canAfford = child.coinBalance >= price;
                 const inStock = isShopItemInStock(item);
                 const isGoal = child.goalShopItemId === item.id;
@@ -321,33 +331,38 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                     </div>
 
                     <div className="pt-4 border-t border-[#E5E1D8] space-y-3">
-                      <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                      <div className="space-y-1.5 tabular-nums">
                         {isFree ? (
                           <span className="font-mono text-lg font-semibold text-[#1B6F50]">
                             Free
                           </span>
                         ) : (
-                          <div className="flex flex-wrap items-baseline gap-2">
-                            <span className="font-mono text-xl font-semibold text-[#1F2320]">
-                              {price}
-                            </span>
-                            {discount.savedCoins > 0 && (
-                              <span className="font-mono text-xs text-[#7A807A] line-through">
-                                {discount.basePrice}
+                          <>
+                            <div className="flex items-baseline justify-between gap-2">
+                              <div className="flex items-baseline gap-2">
+                                <span className="font-mono text-xl font-semibold text-[#1F2320]">
+                                  {price}
+                                </span>
+                                <span className="text-xs text-[#5B615C]">{currencyName}</span>
+                              </div>
+                              {!canAfford && (
+                                <span className="text-[11px] text-[#7A807A]">
+                                  Need {price - child.coinBalance} more
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#5B615C] flex flex-wrap gap-x-2 gap-y-0.5">
+                              <span>Original: {pricing.originalPriceCoins}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className={pricing.discountCoins > 0 ? 'text-[#1B6F50] font-medium' : ''}>
+                                Discount: {pricing.discountCoins > 0 ? `-${pricing.discountCoins}` : '0'}
                               </span>
-                            )}
-                            <span className="text-xs text-[#5B615C]">{currencyName}</span>
-                            {discount.savedCoins > 0 && (
-                              <span className="text-[11px] font-medium text-[#1B6F50]">
-                                ({discount.discountPercent}% Goodness)
+                              <span aria-hidden="true">·</span>
+                              <span className="font-semibold text-[#1F2320]">
+                                Final: {pricing.finalPriceCoins}
                               </span>
-                            )}
-                          </div>
-                        )}
-                        {!isFree && !canAfford && (
-                          <span className="text-[11px] text-[#7A807A]">
-                            Need {price - child.coinBalance} more
-                          </span>
+                            </div>
+                          </>
                         )}
                       </div>
 
@@ -510,11 +525,15 @@ export const ShopkeeperHub: React.FC<ShopkeeperHubProps> = ({
                     <p className="text-xs text-[#5B615C] tabular-nums">
                       {normalizeShopCategory(req.category)}
                       <span aria-hidden="true"> · </span>
-                      {req.quotedPriceCoins > 0 ? `${req.quotedPriceCoins} ${currencyName}` : 'Free / price pending'}
+                      {typeof req.originalPriceCoins === 'number' && req.shopItemId && req.originalPriceCoins > 0
+                        ? `Original ${req.originalPriceCoins} · Discount -${req.discountCoins ?? 0} · Final ${req.finalPriceCoins ?? req.quotedPriceCoins} ${currencyName}`
+                        : req.quotedPriceCoins > 0
+                        ? `${req.quotedPriceCoins} ${currencyName}`
+                        : 'Free / price pending'}
                       {req.deductedCoins && req.deductedCoins > 0
                         ? req.refundTxId
                           ? ` · Refunded +${req.deductedCoins} ${currencyName}`
-                          : ` · ${req.deductedCoins} ${currencyName} held`
+                          : ` · ${req.deductedCoins} ${currencyName} paid`
                         : ''}
                     </p>
                     {req.wishNote && <p className="text-xs text-[#7A807A]">{req.wishNote}</p>}

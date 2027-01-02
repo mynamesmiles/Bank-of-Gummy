@@ -867,7 +867,7 @@ export default function App() {
                   Welcome to {family.name}
                 </h1>
                 <p className="text-sm text-[#5B615C] mb-6">
-                  Add your first child in the Parent Desk to begin tracking Gummy Coins, Star Savings, Gummy Shop rewards, and Goodness.
+                  Add your first child in the Parent Desk to begin tracking Gummy Coins, Star Savings, Gummy Shop rewards, and Hero Score.
                 </p>
                 {sessionMode === 'parent' && (
                   <button
@@ -885,6 +885,7 @@ export default function App() {
                   <ChildOverview
                     familyId={family.id}
                     currencyName={family.currencyName}
+                    heroShopDiscounts={family.heroShopDiscounts}
                     child={activeChild}
                     jobs={data.jobs}
                     bills={data.bills}
@@ -924,6 +925,7 @@ export default function App() {
                     familyId={family.id}
                     ownerId={user.uid}
                     currencyName={family.currencyName}
+                    heroShopDiscounts={family.heroShopDiscounts}
                     child={activeChild}
                     shopItems={data.shopItems}
                     shopRequests={data.shopRequests}
@@ -939,10 +941,11 @@ export default function App() {
                     familyId={family.id}
                     ownerId={user.uid}
                     currencyName={family.currencyName}
+                    heroShopDiscounts={family.heroShopDiscounts}
                     child={activeChild}
                     commitments={data.commitments}
                     concerns={data.concerns}
-                    goodnessEvents={data.goodnessEvents}
+                    heroEvents={data.heroEvents}
                     readOnlyPreview={sessionMode === 'parent'}
                     onNotice={setNotice}
                   />
@@ -968,6 +971,7 @@ export default function App() {
                     adventures={data.adventures}
                     commitments={data.commitments}
                     concerns={data.concerns}
+                    heroEvents={data.heroEvents}
                     goodnessEvents={data.goodnessEvents}
                     devicePrefs={devicePrefs}
                     onSaveDevicePrefs={handleSaveDevicePrefs}

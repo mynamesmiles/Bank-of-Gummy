@@ -207,23 +207,19 @@ check('Star Savings multiplier payout has no compounding and no forced min-1 pro
   assert.equal(formatMultiplier(1.1), '1.1×');
 });
 
-check('Prepared Stage 8 Goodness hook matches scale (50=0%..100=10%) and is NOT auto-applied', () => {
+check('Star Savings removes numerical Goodness maturity bonus (ignores goodnessScoreAtMaturity)', () => {
   assert.equal(calculateStarGoodnessBonusPercent(null), 0);
-  assert.equal(calculateStarGoodnessBonusPercent(50), 0);
-  assert.equal(calculateStarGoodnessBonusPercent(60), 2);
-  assert.equal(calculateStarGoodnessBonusPercent(70), 4);
-  assert.equal(calculateStarGoodnessBonusPercent(80), 6);
-  assert.equal(calculateStarGoodnessBonusPercent(90), 8);
-  assert.equal(calculateStarGoodnessBonusPercent(100), 10);
+  assert.equal(calculateStarGoodnessBonusPercent(100), 10); // legacy helper left read-only
 
-  const stage8Preview = calculateStarContractPayout({
+  const noBonus = calculateStarContractPayout({
     principalCoins: 100,
     multiplier: 1.2,
     goodnessScoreAtMaturity: 100,
   });
-  assert.equal(stage8Preview.baseProfitCoins, 20);
-  assert.equal(stage8Preview.goodnessBonusOnProfitCoins, 2); // 10% of 20 profit ONLY
-  assert.equal(stage8Preview.totalPayoutCoins, 122);
+  assert.equal(noBonus.baseProfitCoins, 20);
+  assert.equal(noBonus.goodnessBonusPercent, 0);
+  assert.equal(noBonus.goodnessBonusOnProfitCoins, 0);
+  assert.equal(noBonus.totalPayoutCoins, 120);
 
   assert.equal(getFamilyStarOptions({}).length, DEFAULT_STAR_OPTIONS.length);
   assert.equal(getSavingDisplayMultiplier({ baseRatePercent: 10 }), 1.1);

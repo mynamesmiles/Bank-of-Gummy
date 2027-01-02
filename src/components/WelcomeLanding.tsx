@@ -28,7 +28,7 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
             Characters
           </a>
           <a href="#goodness" className="hover:text-[#1F2320] transition-colors whitespace-nowrap shrink-0">
-            Goodness
+            Hero Score
           </a>
           <a href="#how-it-works" className="hover:text-[#1F2320] transition-colors whitespace-nowrap shrink-0">
             How it works
@@ -54,7 +54,7 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
             A little bank that teaches big lessons.
           </h1>
           <p className="text-base text-[#5B615C] leading-relaxed mb-8 max-w-md">
-            Help children learn about money, saving, responsibility, kindness, and fairness through three friendly gummy bear guides — with Gummy Goodness connecting every corner of family life.
+            Help children learn about money, saving, responsibility, kindness, and fairness through three friendly gummy bear guides — with a simple Hero Score unlocking modest Shop discounts.
           </p>
           <div className="flex flex-wrap items-center gap-4">
             <button
@@ -165,42 +165,42 @@ export const WelcomeLanding: React.FC<WelcomeLandingProps> = ({
         </div>
       </section>
 
-      {/* Gummy Goodness */}
+      {/* Hero Score */}
       <section id="goodness" className="max-w-6xl mx-auto px-6 py-12 border-t border-[#E5E1D8]">
         <div className="grid md:grid-cols-12 gap-8 items-center">
           <div className="md:col-span-4">
             <div className="aspect-square max-w-[260px] mx-auto rounded-2xl overflow-hidden border border-[#E5E1D8] bg-[#F9F8F5]">
               <SafeImage
                 src={ASSETS.goodness}
-                alt="Woven golden heart emblem surrounded by olive leaves and three brass stars representing Gummy Goodness"
-                fallbackTitle="Gummy Goodness"
+                alt="Hero Score heart emblem"
+                fallbackTitle="Hero Score"
                 className="w-full h-full object-cover"
               />
             </div>
           </div>
           <div className="md:col-span-8">
-            <p className="text-xs font-medium text-[#9F6313] mb-2">The connecting system</p>
+            <p className="text-xs font-medium text-[#1B6F50] mb-2">Hero Score</p>
             <h2 className="font-display text-3xl font-semibold text-[#1F2320] mb-3">
-              Gummy Goodness lifts everything gently
+              Five Hero levels built on green thumbs
             </h2>
             <p className="text-sm text-[#5B615C] leading-relaxed max-w-xl mb-6">
-              Goodness is not another currency — children are never paid Coins simply for being kind. Instead, kindness, honesty, helpfulness, and responsibility gradually improve their Goodness score, gently adding value across the bank.
+              Hero Score is not another currency — children are never paid Coins for kindness. Parents record one thumb at a time with a reason. Four green thumbs fill a level and move up from Normal to Good, Great, Excellent, and Hero.
             </p>
             <div className="grid sm:grid-cols-3 gap-6 pt-5 border-t border-[#E5E1D8]">
               <div>
-                <p className="font-mono text-lg font-semibold text-[#1B6F50] tabular-nums">Up to +8%</p>
-                <p className="text-sm font-medium text-[#1F2320] mt-0.5">Better Star returns</p>
-                <p className="text-xs text-[#5B615C] mt-1">Rewards patient saving over time.</p>
+                <p className="font-display text-lg font-semibold text-[#1B6F50]">5 Hero levels</p>
+                <p className="text-sm font-medium text-[#1F2320] mt-0.5">Clear visual track</p>
+                <p className="text-xs text-[#5B615C] mt-1">Four spaces filled with green thumbs up.</p>
               </div>
               <div>
-                <p className="font-mono text-lg font-semibold text-[#B8424D] tabular-nums">Up to 10% off</p>
-                <p className="text-sm font-medium text-[#1F2320] mt-0.5">Modest Shop discounts</p>
-                <p className="text-xs text-[#5B615C] mt-1">Makes hard-earned coins go further.</p>
+                <p className="font-display text-lg font-semibold text-[#B8424D]">Shop discounts</p>
+                <p className="text-sm font-medium text-[#1F2320] mt-0.5">Editable per level</p>
+                <p className="text-xs text-[#5B615C] mt-1">Fixed Coin discounts locked at request time.</p>
               </div>
               <div>
-                <p className="font-mono text-lg font-semibold text-[#9F6313] tabular-nums">Up to +15%</p>
-                <p className="text-sm font-medium text-[#1F2320] mt-0.5">Slightly higher job rewards</p>
-                <p className="text-xs text-[#5B615C] mt-1">Celebrates reliable follow-through.</p>
+                <p className="font-display text-lg font-semibold text-[#3C4D7E]">Full history</p>
+                <p className="text-sm font-medium text-[#1F2320] mt-0.5">Always with a reason</p>
+                <p className="text-xs text-[#5B615C] mt-1">Every thumb up or down stays recorded.</p>
               </div>
             </div>
           </div>

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { ThumbsDown, ThumbsUp } from 'lucide-react';
 import { ASSETS } from '../lib/assets';
 import {
   confirmCommitmentFulfilled,
@@ -7,7 +8,7 @@ import {
   submitChildJudgeResponse,
 } from '../lib/bankService';
 import { formatShortDate } from '../lib/dates';
-import { clampGoodnessScore, getGoodnessBenefits } from '../lib/goodness';
+import { getHeroShopDiscountCoins, getHeroState, HERO_LEVEL_NAMES } from '../lib/heroScore';
 import {
   canChildDisputeCommitment,
   CHILD_CONCERN_KINDS,
@@ -22,32 +23,36 @@ import {
   Commitment,
   ConcernKind,
   FairnessConcern,
-  GoodnessEvent,
+  HeroEvent,
+  HeroShopDiscounts,
 } from '../types';
+import { HeroTrack } from './HeroTrack';
 import { SafeImage } from './SafeImage';
 
 interface JudgeHubProps {
   familyId: string;
   ownerId: string;
   currencyName?: string;
+  heroShopDiscounts?: HeroShopDiscounts;
   child: ChildProfile;
   commitments: Commitment[];
   concerns: FairnessConcern[];
-  goodnessEvents: GoodnessEvent[];
+  heroEvents: HeroEvent[];
   readOnlyPreview?: boolean;
   onNotice: (msg: string) => void;
 }
 
-type JudgeSection = 'commitments' | 'concerns' | 'goodness';
+type JudgeSection = 'commitments' | 'concerns' | 'hero';
 
 export const JudgeHub: React.FC<JudgeHubProps> = ({
   familyId,
   ownerId,
   currencyName = 'Gummy Coins',
+  heroShopDiscounts,
   child,
   commitments,
   concerns,
-  goodnessEvents,
+  heroEvents,
   readOnlyPreview = false,
   onNotice,
 }) => {
@@ -65,8 +70,8 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
   const [disputingCommId, setDisputingCommId] = useState<string | null>(null);
   const [disputeReason, setDisputeReason] = useState('');
 
-  const clampedScore = clampGoodnessScore(child.goodnessScore);
-  const goodness = getGoodnessBenefits(clampedScore);
+  const hero = getHeroState(child);
+  const shopDiscountCoins = getHeroShopDiscountCoins(hero.level, heroShopDiscounts);
 
   const childCommitments = useMemo(
     () => commitments.filter((c) => c.childId === child.id),
@@ -84,9 +89,9 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
     () => childCases.filter((c) => !isParentInitiatedCase(c)),
     [childCases]
   );
-  const childEvents = useMemo(
-    () => goodnessEvents.filter((e) => e.childId === child.id),
-    [goodnessEvents, child.id]
+  const childHeroEvents = useMemo(
+    () => heroEvents.filter((e) => e.childId === child.id),
+    [heroEvents, child.id]
   );
 
   const openParentIssuesCount = parentRaisedIssues.filter((c) => c.status !== 'resolved').length;
@@ -216,7 +221,7 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                 ? `Judge & Concerns (${openParentIssuesCount})`
                 : 'Judge & Concerns',
             ],
-            ['goodness', 'Gummy Goodness'],
+            ['hero', 'Hero Score'],
           ] as [JudgeSection, string][]
         ).map(([key, label]) => (
           <button
@@ -462,9 +467,10 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
                           {c.outcomeType === 'coin_deduction' && typeof c.finalFineCoins === 'number' && (
                             <p className="text-[#B8424D] tabular-nums">
                               Deducted {c.finalFineCoins} {currencyName}
-                              {typeof c.originalFineCoins === 'number' &&
+                              {typeof c.suggestedFineCoins === 'number' &&
+                              typeof c.originalFineCoins === 'number' &&
                               c.originalFineCoins !== c.finalFineCoins
-                                ? ` (originally proposed ${c.originalFineCoins}; Goodness suggestion was ${c.suggestedFineCoins ?? c.finalFineCoins})`
+                                ? ` (originally proposed ${c.originalFineCoins}; previous suggestion was ${c.suggestedFineCoins})`
                                 : ''}
                             </p>
                           )}
@@ -659,88 +665,104 @@ export const JudgeHub: React.FC<JudgeHubProps> = ({
         </div>
       )}
 
-      {/* Gummy Goodness */}
-      {section === 'goodness' && (
+      {/* Hero Score */}
+      {section === 'hero' && (
         <section className="grid lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-5 bg-white border border-[#E5E1D8] rounded-2xl p-6 text-center space-y-4">
-            <div className="w-28 h-28 mx-auto rounded-2xl overflow-hidden border border-[#E5E1D8] bg-[#F9F8F5]">
+            <div className="w-24 h-24 mx-auto rounded-2xl overflow-hidden border border-[#E5E1D8] bg-[#F9F8F5]">
               <SafeImage
                 src={ASSETS.goodness}
-                alt="Gummy Goodness heart badge"
-                fallbackTitle="Goodness"
+                alt="Hero Score badge"
+                fallbackTitle="Hero Score"
                 className="w-full h-full object-cover"
               />
             </div>
-            <div>
-              <p className="text-xs font-medium text-[#9F6313] mb-1">Gummy Goodness (50–100)</p>
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-[#1B6F50]">Hero Score</p>
               <h2 className="font-display text-2xl font-semibold text-[#1F2320]">
-                {goodness.tierName}
+                {hero.label}
               </h2>
-              <p className="font-mono text-base text-[#5B615C] tabular-nums mt-1">
-                {clampedScore} / 100
-              </p>
+            </div>
+            <div className="flex justify-center py-1">
+              <HeroTrack level={hero.level} thumbs={hero.thumbs} size="lg" showLabel={false} />
             </div>
             <p className="text-xs text-[#5B615C] leading-relaxed">
-              Everyone starts at 50. Goodness reflects kindness, honesty, helpfulness, responsibility, trust, contribution, and keeping promises. It is not currency — it cannot be spent and never gives automatic Coins.
+              Four green thumbs up fill a level and move you up to the next Hero level. Hero Score unlocks Gummy Shop discounts only — it is not currency and never gives automatic Coins.
             </p>
-            <div className="pt-3 border-t border-[#E5E1D8] grid grid-cols-2 gap-3 text-left text-xs tabular-nums">
-              <div className="p-2.5 rounded-lg bg-[#F9F8F5]">
-                <p className="font-mono font-semibold text-[#1B6F50]">
-                  +{goodness.starBonusPercent}%
-                </p>
-                <p className="text-[#5B615C]">Star profit bonus at maturity</p>
-              </div>
-              <div className="p-2.5 rounded-lg bg-[#F9F8F5]">
-                <p className="font-mono font-semibold text-[#B8424D]">
-                  {goodness.shopDiscountPercent}% off
-                </p>
-                <p className="text-[#5B615C]">Gummy Shop discount</p>
-              </div>
-              <div className="p-2.5 rounded-lg bg-[#F9F8F5]">
-                <p className="font-mono font-semibold text-[#9F6313]">
-                  +{goodness.jobBonusPercent}%
-                </p>
-                <p className="text-[#5B615C]">Gummy Job bonus</p>
-              </div>
-              <div className="p-2.5 rounded-lg bg-[#F9F8F5]">
-                <p className="font-mono font-semibold text-[#3C4D7E]">
-                  Up to -{goodness.judgeReductionPercent}%
-                </p>
-                <p className="text-[#5B615C]">Suggested Judge reduction</p>
-              </div>
+            <div className="pt-3 border-t border-[#E5E1D8] text-center text-xs">
+              <p className="font-semibold text-[#B8424D] tabular-nums">
+                {shopDiscountCoins > 0
+                  ? `${shopDiscountCoins} ${currencyName} off eligible paid Shop items`
+                  : 'No Shop discount yet at Normal level'}
+              </p>
+              <p className="text-[#7A807A] mt-0.5">
+                Paid items always cost at least 1 {currencyName}. Free items stay free.
+              </p>
             </div>
           </div>
 
           <div className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl p-6">
             <h2 className="font-display text-xl font-semibold text-[#1F2320] mb-4">
-              Goodness history
+              Hero Score history
             </h2>
-            {childEvents.length === 0 ? (
+            {childHeroEvents.length === 0 ? (
               <p className="text-sm text-[#5B615C] py-6">
-                No Goodness changes recorded yet. Parents can record kindness, honesty, helpfulness, responsibility, trust, contribution, keeping promises, or deductions with a reason.
+                No thumbs recorded yet. Everyone starts at Level 1 · Normal with four empty spaces.
               </p>
             ) : (
               <ul className="divide-y divide-[#E5E1D8]">
-                {childEvents.map((ev) => (
-                  <li key={ev.id} className="py-3.5 flex items-start justify-between gap-4">
-                    <div>
-                      <p className="text-sm font-semibold text-[#1F2320]">{ev.title}</p>
-                      <p className="text-xs text-[#5B615C] mt-0.5">
-                        {ev.category}
-                        {ev.recordedDate ? ` · ${formatShortDate(ev.recordedDate)}` : ''}
-                        {ev.recordedBy ? ` · Recorded by ${ev.recordedBy}` : ''}
-                      </p>
-                      {ev.note && <p className="text-xs text-[#7A807A] mt-0.5">{ev.note}</p>}
-                    </div>
-                    <span
-                      className={`font-mono text-sm font-semibold tabular-nums whitespace-nowrap shrink-0 ${
-                        ev.delta >= 0 ? 'text-[#1B6F50]' : 'text-[#B8424D]'
-                      }`}
-                    >
-                      {ev.delta >= 0 ? `+${ev.delta}` : ev.delta} → {ev.scoreAfter}
-                    </span>
-                  </li>
-                ))}
+                {childHeroEvents.map((ev) => {
+                  const isUp = ev.direction === 'up';
+                  let changeText = '';
+                  if (!ev.changed) {
+                    changeText = isUp
+                      ? 'Already at the top level (unchanged)'
+                      : 'Already at the starting level (unchanged)';
+                  } else if (ev.levelAfter > ev.levelBefore) {
+                    changeText = `Moved up to Level ${ev.levelAfter} · ${HERO_LEVEL_NAMES[ev.levelAfter]}`;
+                  } else if (ev.levelAfter < ev.levelBefore) {
+                    changeText = `Moved down to Level ${ev.levelAfter} · ${HERO_LEVEL_NAMES[ev.levelAfter]}`;
+                  } else {
+                    changeText = isUp ? 'Filled one green thumb' : 'Removed one green thumb';
+                  }
+
+                  return (
+                    <li key={ev.id} className="py-3.5 flex items-start justify-between gap-4">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <span
+                          className={`mt-0.5 w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                            isUp
+                              ? 'bg-[#E7F3EE] text-[#1B6F50]'
+                              : 'bg-[#FCECEE] text-[#B8424D]'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          {isUp ? (
+                            <ThumbsUp className="w-4 h-4" />
+                          ) : (
+                            <ThumbsDown className="w-4 h-4" />
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#1F2320]">{ev.reason}</p>
+                          <p className="text-xs text-[#5B615C] mt-0.5">
+                            {changeText}
+                            {ev.recordedDate ? ` · ${formatShortDate(ev.recordedDate)}` : ''}
+                            {ev.recordedBy ? ` · Recorded by ${ev.recordedBy}` : ''}
+                          </p>
+                          {ev.note && <p className="text-xs text-[#7A807A] mt-0.5">{ev.note}</p>}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-xs font-medium whitespace-nowrap shrink-0 ${
+                          isUp ? 'text-[#1B6F50]' : 'text-[#B8424D]'
+                        }`}
+                      >
+                        {isUp ? 'Thumbs up' : 'Thumbs down'}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

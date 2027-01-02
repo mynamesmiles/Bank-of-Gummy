@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ThumbsDown, ThumbsUp, Trash2 } from 'lucide-react';
 import {
   amendJudgeCase,
   confirmCommitmentFulfilled,
@@ -7,22 +7,25 @@ import {
   createParentJudgeIssue,
   decideJudgeCase,
   deleteCommitment,
-  recordGoodnessEvent,
+  recordHeroThumb,
   rescheduleOrCancelCommitment,
+  updateFamilyHeroShopDiscounts,
 } from '../lib/bankService';
 import { addDaysIso, formatShortDate, todayIso } from '../lib/dates';
 import {
-  clampGoodnessScore,
-  getGoodnessBenefits,
-  suggestJudgeConsequenceReduction,
-} from '../lib/goodness';
+  applyHeroThumb,
+  getHeroShopDiscountCoins,
+  getHeroState,
+  HERO_LEVEL_LIST,
+  HERO_LEVEL_NAMES,
+  normalizeHeroShopDiscounts,
+} from '../lib/heroScore';
 import { createActionKey } from '../lib/ledgerLogic';
 import {
   CHILD_COMPLAINT_OUTCOMES,
   formatRestrictionDuration,
   getCommitmentStatusLabel,
   getJudgeOutcomeLabel,
-  GOODNESS_ALL_CATEGORIES,
   isCommitmentCompleted,
   isParentInitiatedCase,
   PARENT_ISSUE_OUTCOMES,
@@ -33,10 +36,14 @@ import {
   CommitmentStatus,
   FairnessConcern,
   Family,
-  GoodnessCategory,
   GoodnessEvent,
+  HeroEvent,
+  HeroLevel,
+  HeroShopDiscounts,
+  HeroThumbDirection,
   JudgeOutcomeType,
 } from '../types';
+import { HeroTrack } from './HeroTrack';
 
 interface ParentGoodnessJudgeSectionProps {
   family: Family;
@@ -46,7 +53,8 @@ interface ParentGoodnessJudgeSectionProps {
   childrenList: ChildProfile[];
   commitments: Commitment[];
   concerns: FairnessConcern[];
-  goodnessEvents: GoodnessEvent[];
+  heroEvents: HeroEvent[];
+  goodnessEvents?: GoodnessEvent[];
   busyKey: string | null;
   run: (key: string, fn: () => Promise<void>) => Promise<void>;
   onNotice: (msg: string) => void;
@@ -71,7 +79,8 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
   childrenList,
   commitments,
   concerns,
-  goodnessEvents,
+  heroEvents,
+  goodnessEvents = [],
   busyKey,
   run,
   onNotice,
@@ -79,14 +88,42 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
   const firstChildId = activeChildren[0]?.id || '';
   const childMap = new Map(childrenList.map((c) => [c.id, c]));
 
-  // Part 1: Goodness Award / Deduct form
-  const [goodChildId, setGoodChildId] = useState(firstChildId);
-  const [goodDirection, setGoodDirection] = useState<'award' | 'deduct'>('award');
-  const [goodCat, setGoodCat] = useState<GoodnessCategory>('Kindness');
-  const [goodDelta, setGoodDelta] = useState('5');
-  const [goodDate, setGoodDate] = useState(todayIso());
-  const [goodTitle, setGoodTitle] = useState('');
-  const [goodNote, setGoodNote] = useState('');
+  // Part 1: Hero Score single-thumb form
+  const [heroChildId, setHeroChildId] = useState(firstChildId);
+  const [heroDirection, setHeroDirection] = useState<HeroThumbDirection>('up');
+  const [heroDate, setHeroDate] = useState(todayIso());
+  const [heroReason, setHeroReason] = useState('');
+  const [heroNote, setHeroNote] = useState('');
+
+  // Independent Hero Score Shop discounts per level
+  const familyDiscountsKey = JSON.stringify(normalizeHeroShopDiscounts(family.heroShopDiscounts));
+  const [discountDraft, setDiscountDraft] = useState<Record<HeroLevel, string>>(() => {
+    const norm = normalizeHeroShopDiscounts(family.heroShopDiscounts);
+    return {
+      1: String(norm[1]),
+      2: String(norm[2]),
+      3: String(norm[3]),
+      4: String(norm[4]),
+      5: String(norm[5]),
+    };
+  });
+
+  useEffect(() => {
+    const norm = normalizeHeroShopDiscounts(family.heroShopDiscounts);
+    setDiscountDraft({
+      1: String(norm[1]),
+      2: String(norm[2]),
+      3: String(norm[3]),
+      4: String(norm[4]),
+      5: String(norm[5]),
+    });
+  }, [familyDiscountsKey]);
+
+  const selectedHeroChild = childMap.get(heroChildId || firstChildId);
+  const selectedHeroState = selectedHeroChild ? getHeroState(selectedHeroChild) : null;
+  const heroPreview = selectedHeroState
+    ? applyHeroThumb(selectedHeroState, heroDirection)
+    : null;
 
   // Part 2: Parent-raised Judge Issue form
   const [issueChildId, setIssueChildId] = useState(firstChildId);
@@ -159,28 +196,27 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
 
   return (
     <div className="space-y-6">
-      {/* PART 1 — GOODNESS MANAGER & HISTORY */}
+      {/* PART 1 — HERO SCORE MANAGER & HISTORY */}
       <div className="grid lg:grid-cols-12 gap-6 items-start">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            const ch = childMap.get(goodChildId || firstChildId);
-            if (!ch || !goodTitle.trim()) return;
-            void run('goodness-save', async () => {
-              const mag = Math.max(1, Math.min(25, Math.round(Number(goodDelta) || 0)));
-              const signed = goodDirection === 'deduct' ? -mag : mag;
-              const res = await recordGoodnessEvent(family.id, ownerId, ch, {
-                category: goodCat,
-                delta: signed,
-                title: goodTitle,
-                note: goodNote,
+            const ch = childMap.get(heroChildId || firstChildId);
+            if (!ch || !heroReason.trim()) return;
+            void run('hero-save', async () => {
+              const res = await recordHeroThumb(family.id, ownerId, ch, {
+                direction: heroDirection,
+                reason: heroReason,
+                note: heroNote,
                 recordedBy: activeParentName,
-                recordedDate: goodDate,
+                recordedDate: heroDate,
               });
-              setGoodTitle('');
-              setGoodNote('');
+              setHeroReason('');
+              setHeroNote('');
               onNotice(
-                `${ch.name}’s Goodness updated (${res.scoreBefore} → ${res.scoreAfter} / 100). No Coins were created.`
+                res.changed
+                  ? `${ch.name}: ${heroDirection === 'up' ? 'Thumbs up' : 'Thumbs down'} recorded (${HERO_LEVEL_NAMES[res.levelBefore]} ${res.thumbsBefore}/4 → ${HERO_LEVEL_NAMES[res.levelAfter]} ${res.thumbsAfter}/4).`
+                  : `${ch.name}: Recorded in history (already at ${HERO_LEVEL_NAMES[res.levelAfter]} ${res.thumbsAfter}/4 — unchanged).`
               );
             });
           }}
@@ -188,86 +224,87 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
         >
           <div>
             <h2 className="font-display text-xl font-semibold text-[#1F2320]">
-              Award or deduct Goodness
+              Record Hero Score thumb
             </h2>
             <p className="text-xs text-[#5B615C] mt-0.5">
-              Goodness runs from 50 to 100, is not currency, cannot be spent, and never gives automatic Coins. Always record a reason.
+              One thumb at a time, always with a reason. Four green thumbs fill a level and move up. Hero Score only sets Shop discounts — never Coins.
             </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="block">
-              <span className="block text-[11px] text-[#5B615C] mb-1">Child</span>
-              <select
-                value={goodChildId || firstChildId}
-                onChange={(e) => setGoodChildId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
-              >
-                {activeChildren.map((c) => (
+          <label className="block">
+            <span className="block text-[11px] text-[#5B615C] mb-1">Child</span>
+            <select
+              value={heroChildId || firstChildId}
+              onChange={(e) => setHeroChildId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
+            >
+              {activeChildren.map((c) => {
+                const h = getHeroState(c);
+                return (
                   <option key={c.id} value={c.id}>
-                    {c.name} ({clampGoodnessScore(c.goodnessScore)}/100)
+                    {c.name} ({h.label} · {h.thumbs}/4)
                   </option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="block text-[11px] text-[#5B615C] mb-1">Change type</span>
-              <select
-                value={goodDirection}
-                onChange={(e) => {
-                  const dir = e.target.value as 'award' | 'deduct';
-                  setGoodDirection(dir);
-                  if (dir === 'deduct') setGoodCat('Consequence');
-                  else if (goodCat === 'Consequence') setGoodCat('Kindness');
-                }}
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
-              >
-                <option value="award">Award Goodness (+)</option>
-                <option value="deduct">Deduct Goodness (-)</option>
-              </select>
-            </label>
+                );
+              })}
+            </select>
+          </label>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setHeroDirection('up')}
+              className={`inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border text-sm font-medium transition-colors cursor-pointer ${
+                heroDirection === 'up'
+                  ? 'border-[#1B6F50] bg-[#E7F3EE] text-[#1B6F50]'
+                  : 'border-[#D4CEC2] bg-white text-[#5B615C] hover:text-[#1F2320]'
+              }`}
+            >
+              <ThumbsUp className="w-4 h-4" aria-hidden="true" />
+              Thumbs up
+            </button>
+            <button
+              type="button"
+              onClick={() => setHeroDirection('down')}
+              className={`inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border text-sm font-medium transition-colors cursor-pointer ${
+                heroDirection === 'down'
+                  ? 'border-[#B8424D] bg-[#FCECEE] text-[#B8424D]'
+                  : 'border-[#D4CEC2] bg-white text-[#5B615C] hover:text-[#1F2320]'
+              }`}
+            >
+              <ThumbsDown className="w-4 h-4" aria-hidden="true" />
+              Thumbs down
+            </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            <label className="col-span-2 block">
-              <span className="block text-[11px] text-[#5B615C] mb-1">Category</span>
-              <select
-                value={goodCat}
-                onChange={(e) => setGoodCat(e.target.value as GoodnessCategory)}
-                className="w-full px-2.5 py-2 rounded-lg border border-[#D4CEC2] text-sm bg-white"
-              >
-                {GOODNESS_ALL_CATEGORIES.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block">
-              <span className="block text-[11px] text-[#5B615C] mb-1">Points (1–25)</span>
-              <input
-                type="number"
-                min={1}
-                max={25}
-                value={goodDelta}
-                onChange={(e) => setGoodDelta(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm tabular-nums"
-              />
-            </label>
-          </div>
+          {selectedHeroState && heroPreview && (
+            <p className="text-[11px] text-[#5B615C] bg-[#F9F8F5] border border-[#E5E1D8] rounded-lg px-3 py-2 tabular-nums">
+              {heroPreview.changed ? (
+                <>
+                  Will update: <strong>{selectedHeroState.label} ({selectedHeroState.thumbs}/4)</strong> →{' '}
+                  <strong>
+                    Level {heroPreview.levelAfter} · {HERO_LEVEL_NAMES[heroPreview.levelAfter]} ({heroPreview.thumbsAfter}/4)
+                  </strong>
+                </>
+              ) : (
+                <>
+                  Already at <strong>{selectedHeroState.label} ({selectedHeroState.thumbs}/4)</strong> — this thumb will be saved in history without changing the track.
+                </>
+              )}
+            </p>
+          )}
 
           <label className="block">
             <span className="block text-[11px] text-[#5B615C] mb-1">Reason (required)</span>
             <input
               type="text"
-              maxLength={100}
+              maxLength={120}
               required
-              value={goodTitle}
-              onChange={(e) => setGoodTitle(e.target.value)}
+              value={heroReason}
+              onChange={(e) => setHeroReason(e.target.value)}
               placeholder={
-                goodDirection === 'deduct'
-                  ? 'e.g. Broke agreement after reminder'
-                  : 'e.g. Helped sibling without being asked'
+                heroDirection === 'down'
+                  ? 'e.g. Ignored bedtime agreement after reminder'
+                  : 'e.g. Helped sibling tidy up without being asked'
               }
               className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm"
             />
@@ -278,8 +315,8 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
               <span className="block text-[11px] text-[#5B615C] mb-1">Date</span>
               <input
                 type="date"
-                value={goodDate}
-                onChange={(e) => setGoodDate(e.target.value)}
+                value={heroDate}
+                onChange={(e) => setHeroDate(e.target.value)}
                 className="w-full px-2 py-2 rounded-lg border border-[#D4CEC2] text-xs tabular-nums"
               />
             </label>
@@ -288,8 +325,8 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
               <input
                 type="text"
                 maxLength={200}
-                value={goodNote}
-                onChange={(e) => setGoodNote(e.target.value)}
+                value={heroNote}
+                onChange={(e) => setHeroNote(e.target.value)}
                 placeholder="Context for family history"
                 className="w-full px-3 py-2 rounded-lg border border-[#D4CEC2] text-sm"
               />
@@ -302,83 +339,182 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
 
           <button
             type="submit"
-            disabled={busyKey === 'goodness-save' || activeChildren.length === 0}
-            className="w-full px-4 py-2.5 rounded-lg bg-[#9F6313] text-white text-sm font-semibold hover:bg-[#7B4B0B] cursor-pointer disabled:opacity-50"
+            disabled={busyKey === 'hero-save' || activeChildren.length === 0 || !heroReason.trim()}
+            className={`w-full px-4 py-2.5 rounded-lg text-white text-sm font-semibold cursor-pointer disabled:opacity-50 ${
+              heroDirection === 'down'
+                ? 'bg-[#B8424D] hover:bg-[#93303A]'
+                : 'bg-[#1B6F50] hover:bg-[#13523B]'
+            }`}
           >
-            {busyKey === 'goodness-save'
+            {busyKey === 'hero-save'
               ? 'Saving...'
-              : goodDirection === 'deduct'
-              ? 'Record Goodness deduction'
-              : 'Record Goodness award'}
+              : heroDirection === 'down'
+              ? 'Record thumbs down'
+              : 'Record thumbs up'}
           </button>
         </form>
 
         <section className="lg:col-span-7 bg-white border border-[#E5E1D8] rounded-2xl p-6 space-y-4">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h3 className="font-display text-lg font-semibold text-[#1F2320]">
-                Goodness scores & history
-              </h3>
-              <p className="text-xs text-[#5B615C]">
-                Current modest capped benefits per child (Star maturity profit bonus 0–10%, Shop discount 0–10%, Job bonus 0–10%).
-              </p>
-            </div>
+          <div>
+            <h3 className="font-display text-lg font-semibold text-[#1F2320]">
+              Hero Score tracks & history
+            </h3>
+            <p className="text-xs text-[#5B615C]">
+              Every child starts at Level 1 · Normal with 0 thumbs. Old numerical Goodness scores are not carried over.
+            </p>
           </div>
 
           {activeChildren.length > 0 && (
             <div className="grid sm:grid-cols-2 gap-3">
               {activeChildren.map((ch) => {
-                const g = getGoodnessBenefits(ch.goodnessScore);
+                const h = getHeroState(ch);
+                const discount = getHeroShopDiscountCoins(h.level, family.heroShopDiscounts);
                 return (
                   <div
                     key={ch.id}
-                    className="p-3 rounded-xl bg-[#F9F8F5] border border-[#E5E1D8] text-xs space-y-1"
+                    className="p-3.5 rounded-xl bg-[#F9F8F5] border border-[#E5E1D8] space-y-2"
                   >
-                    <div className="flex items-baseline justify-between">
-                      <span className="font-semibold text-[#1F2320]">{ch.name}</span>
-                      <span className="font-mono font-semibold text-[#9F6313] tabular-nums">
-                        {g.score} / 100
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-sm font-semibold text-[#1F2320]">{ch.name}</span>
+                      <span className="text-[11px] font-medium text-[#B8424D] tabular-nums">
+                        {discount > 0 ? `Shop -${discount} ${family.currencyName}` : 'No discount'}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[#5B615C] tabular-nums">
-                      Star profit +{g.starBonusPercent}% · Shop -{g.shopDiscountPercent}% · Jobs +{g.jobBonusPercent}% · Judge sug. -{g.judgeReductionPercent}%
-                    </p>
+                    <HeroTrack level={h.level} thumbs={h.thumbs} size="md" showLabel />
                   </div>
                 );
               })}
             </div>
           )}
 
-          {goodnessEvents.length === 0 ? (
-            <p className="text-sm text-[#5B615C] py-3">No Goodness changes logged yet.</p>
+          {heroEvents.length === 0 ? (
+            <p className="text-sm text-[#5B615C] py-3">No Hero Score thumbs recorded yet.</p>
           ) : (
             <ul className="divide-y divide-[#E5E1D8] max-h-72 overflow-y-auto">
-              {goodnessEvents.slice(0, 25).map((ev) => (
-                <li key={ev.id} className="py-2.5 flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#1F2320]">
-                      {childMap.get(ev.childId)?.name || 'Child'}: {ev.title}
-                    </p>
-                    <p className="text-[11px] text-[#5B615C]">
-                      {ev.category}
-                      {ev.recordedDate ? ` · ${formatShortDate(ev.recordedDate)}` : ''}
-                      {ev.recordedBy ? ` · by ${ev.recordedBy}` : ''}
-                      {ev.note ? ` · ${ev.note}` : ''}
-                    </p>
-                  </div>
-                  <span
-                    className={`font-mono text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 ${
-                      ev.delta >= 0 ? 'text-[#1B6F50]' : 'text-[#B8424D]'
-                    }`}
-                  >
-                    {ev.delta >= 0 ? `+${ev.delta}` : ev.delta} → {ev.scoreAfter}
-                  </span>
-                </li>
-              ))}
+              {heroEvents.slice(0, 40).map((ev) => {
+                const isUp = ev.direction === 'up';
+                return (
+                  <li key={ev.id} className="py-2.5 flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span
+                        className={`mt-0.5 w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                          isUp
+                            ? 'bg-[#E7F3EE] text-[#1B6F50]'
+                            : 'bg-[#FCECEE] text-[#B8424D]'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        {isUp ? (
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ThumbsDown className="w-3.5 h-3.5" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#1F2320]">
+                          {childMap.get(ev.childId)?.name || 'Child'}: {ev.reason}
+                        </p>
+                        <p className="text-[11px] text-[#5B615C]">
+                          {ev.recordedDate ? formatShortDate(ev.recordedDate) : ''}
+                          {ev.recordedBy ? ` · by ${ev.recordedBy}` : ''}
+                          {ev.note ? ` · ${ev.note}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap shrink-0 ${
+                        !ev.changed
+                          ? 'text-[#7A807A]'
+                          : isUp
+                          ? 'text-[#1B6F50]'
+                          : 'text-[#B8424D]'
+                      }`}
+                    >
+                      {ev.changed
+                        ? `L${ev.levelBefore} (${ev.thumbsBefore}) → L${ev.levelAfter} (${ev.thumbsAfter})`
+                        : `Unchanged L${ev.levelAfter} (${ev.thumbsAfter})`}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
+          )}
+
+          {goodnessEvents.length > 0 && (
+            <details className="pt-3 border-t border-[#E5E1D8] text-[11px] text-[#7A807A]">
+              <summary className="cursor-pointer hover:text-[#1F2320]">
+                Archived legacy Goodness history ({goodnessEvents.length}) — read-only
+              </summary>
+              <ul className="mt-2 divide-y divide-[#E5E1D8]/70 max-h-40 overflow-y-auto">
+                {goodnessEvents.slice(0, 20).map((ev) => (
+                  <li key={ev.id} className="py-1.5 flex items-baseline justify-between gap-2">
+                    <span className="min-w-0">
+                      {childMap.get(ev.childId)?.name || 'Child'}: {ev.title} ({ev.category}
+                      {ev.recordedDate ? ` · ${formatShortDate(ev.recordedDate)}` : ''})
+                    </span>
+                    <span className="font-mono tabular-nums shrink-0">
+                      {ev.delta >= 0 ? `+${ev.delta}` : ev.delta} → {ev.scoreAfter}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </section>
       </div>
+
+      {/* HERO SCORE SHOP DISCOUNTS EDITOR */}
+      <section className="bg-white border border-[#E5E1D8] rounded-2xl p-6 space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-display text-lg font-semibold text-[#1F2320]">
+              Gummy Shop Hero Discounts ({family.currencyName})
+            </h2>
+            <p className="text-xs text-[#5B615C] mt-0.5">
+              Edit each Hero level’s fixed discount independently. Paid items always cost at least 1 {family.currencyName} after discount. Existing purchase requests keep their locked prices.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={busyKey === 'hero-discounts'}
+            onClick={() =>
+              run('hero-discounts', async () => {
+                const payload: HeroShopDiscounts = {
+                  1: Math.max(0, Math.round(Number(discountDraft[1]) || 0)),
+                  2: Math.max(0, Math.round(Number(discountDraft[2]) || 0)),
+                  3: Math.max(0, Math.round(Number(discountDraft[3]) || 0)),
+                  4: Math.max(0, Math.round(Number(discountDraft[4]) || 0)),
+                  5: Math.max(0, Math.round(Number(discountDraft[5]) || 0)),
+                };
+                await updateFamilyHeroShopDiscounts(family.id, payload);
+                onNotice('Updated Hero Score Shop discounts.');
+              })
+            }
+            className="px-4 py-2 rounded-lg bg-[#B8424D] text-white text-xs font-semibold hover:bg-[#93303A] cursor-pointer disabled:opacity-50"
+          >
+            {busyKey === 'hero-discounts' ? 'Saving...' : 'Save discounts'}
+          </button>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          {HERO_LEVEL_LIST.map(({ level, name }) => (
+            <label key={level} className="block p-3 rounded-xl bg-[#F9F8F5] border border-[#E5E1D8]">
+              <span className="block text-[11px] font-medium text-[#5B615C] mb-1">
+                Level {level} · {name}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={100000}
+                value={discountDraft[level]}
+                onChange={(e) =>
+                  setDiscountDraft((prev) => ({ ...prev, [level]: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] bg-white text-sm font-mono tabular-nums"
+              />
+            </label>
+          ))}
+        </div>
+      </section>
 
       {/* PART 2 — GUMMY JUDGE (PARENT ISSUES, CHILD CONCERNS & AMENDMENTS) */}
       <div className="grid lg:grid-cols-12 gap-6 items-start">
@@ -470,7 +606,7 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
               Gummy Judge cases & decisions
             </h2>
             <p className="text-xs text-[#5B615C] mt-0.5">
-              Handle both parent-raised issues and child concerns. Goodness suggestions are shown alongside the original amount for your explicit confirmation. Resolved decisions can be amended with a full audit trail.
+              Handle both parent-raised issues and child concerns. Resolved decisions can be amended with a linked ledger adjustment and full audit trail.
             </p>
           </div>
 
@@ -483,13 +619,6 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
                 const parentCase = isParentInitiatedCase(c);
                 const isEditingThis = activeDecisionId === c.id;
                 const outcomes = parentCase ? PARENT_ISSUE_OUTCOMES : CHILD_COMPLAINT_OUTCOMES;
-                const suggestion = ch
-                  ? suggestJudgeConsequenceReduction({
-                      goodnessScore: ch.goodnessScore,
-                      proposedFineCoins: Number(draft.originalFine) || 0,
-                      proposedRestrictionMinutes: Number(draft.originalMinutes) || 0,
-                    })
-                  : null;
 
                 return (
                   <li key={c.id} className="py-4 space-y-2.5">
@@ -499,7 +628,7 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
                         <p className="text-xs text-[#3C4D7E] mt-0.5">
                           {parentCase ? 'Parent issue' : `Child concern (${c.kind})`} ·{' '}
                           {ch?.name || 'Child'}
-                          {ch ? ` (Balance ${ch.coinBalance}, Goodness ${clampGoodnessScore(ch.goodnessScore)})` : ''}
+                          {ch ? ` (Balance ${ch.coinBalance} ${family.currencyName})` : ''}
                           {c.issueDate ? ` · ${formatShortDate(c.issueDate)}` : ''}
                         </p>
                       </div>
@@ -532,9 +661,12 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
                         </p>
                         {c.outcomeType === 'coin_deduction' && (
                           <p className="text-[#B8424D] tabular-nums">
-                            Final deduction: {c.finalFineCoins ?? 0} {family.currencyName} (proposed{' '}
-                            {c.originalFineCoins ?? c.finalFineCoins ?? 0}, Goodness-suggested{' '}
-                            {c.suggestedFineCoins ?? c.finalFineCoins ?? 0})
+                            Final deduction: {c.finalFineCoins ?? 0} {family.currencyName}
+                            {typeof c.suggestedFineCoins === 'number' &&
+                            typeof c.originalFineCoins === 'number' &&
+                            c.originalFineCoins !== c.finalFineCoins
+                              ? ` (legacy proposed ${c.originalFineCoins}, previous suggestion ${c.suggestedFineCoins})`
+                              : ''}
                           </p>
                         )}
                         {c.outcomeType === 'privilege_restriction' && (
@@ -598,71 +730,31 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
                           </select>
                         </label>
 
-                        {parentCase && draft.outcomeType === 'coin_deduction' && suggestion && (
+                        {parentCase && draft.outcomeType === 'coin_deduction' && (
                           <div className="space-y-2 p-3 rounded-lg bg-white border border-[#E5E1D8]">
-                            <div className="grid grid-cols-2 gap-2.5">
-                              <label className="block">
-                                <span className="block text-[11px] text-[#5B615C] mb-1">
-                                  Original proposed fine ({family.currencyName})
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={100000}
-                                  value={draft.originalFine}
-                                  onChange={(e) =>
-                                    setDraft((d) => ({
-                                      ...d,
-                                      originalFine: e.target.value,
-                                      finalFine: e.target.value,
-                                    }))
-                                  }
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums"
-                                />
-                              </label>
-                              <label className="block">
-                                <span className="block text-[11px] text-[#5B615C] mb-1">
-                                  Final confirmed fine (max {ch.coinBalance})
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={100000}
-                                  value={draft.finalFine}
-                                  onChange={(e) =>
-                                    setDraft((d) => ({ ...d, finalFine: e.target.value }))
-                                  }
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums font-semibold"
-                                />
-                              </label>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5B615C] tabular-nums">
-                              <span>
-                                Original: <strong>{suggestion.originalFineCoins}</strong> · Goodness ({suggestion.goodnessScore}) suggests:{' '}
-                                <strong>{suggestion.suggestedFineCoins}</strong>{' '}
-                                {suggestion.hasSuggestion
-                                  ? `(-${suggestion.reductionPercent}%)`
-                                  : '(no reduction at score 50)'}
+                            <label className="block">
+                              <span className="block text-[11px] text-[#5B615C] mb-1">
+                                Fine amount ({family.currencyName}, max {ch.coinBalance})
                               </span>
-                              {suggestion.hasSuggestion && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setDraft((d) => ({
-                                      ...d,
-                                      finalFine: String(suggestion.suggestedFineCoins),
-                                    }))
-                                  }
-                                  className="text-[#1B6F50] font-semibold underline cursor-pointer"
-                                >
-                                  Use suggested ({suggestion.suggestedFineCoins})
-                                </button>
-                              )}
-                            </div>
+                              <input
+                                type="number"
+                                min={1}
+                                max={100000}
+                                value={draft.finalFine}
+                                onChange={(e) =>
+                                  setDraft((d) => ({
+                                    ...d,
+                                    originalFine: e.target.value,
+                                    finalFine: e.target.value,
+                                  }))
+                                }
+                                className="w-48 px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums font-semibold"
+                              />
+                            </label>
                           </div>
                         )}
 
-                        {parentCase && draft.outcomeType === 'privilege_restriction' && suggestion && (
+                        {parentCase && draft.outcomeType === 'privilege_restriction' && (
                           <div className="space-y-2 p-3 rounded-lg bg-white border border-[#E5E1D8]">
                             <p className="text-[11px] text-[#9F6313]">
                               Record only — this tracks an agreed family pause and does not technically lock any device or app.
@@ -677,62 +769,25 @@ export const ParentGoodnessJudgeSection: React.FC<ParentGoodnessJudgeSectionProp
                               placeholder="Which privilege? (e.g. No console games after dinner)"
                               className="w-full px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs"
                             />
-                            <div className="grid grid-cols-2 gap-2.5">
-                              <label className="block">
-                                <span className="block text-[11px] text-[#5B615C] mb-1">
-                                  Original duration (minutes)
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={43200}
-                                  value={draft.originalMinutes}
-                                  onChange={(e) =>
-                                    setDraft((d) => ({
-                                      ...d,
-                                      originalMinutes: e.target.value,
-                                      finalMinutes: e.target.value,
-                                    }))
-                                  }
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums"
-                                />
-                              </label>
-                              <label className="block">
-                                <span className="block text-[11px] text-[#5B615C] mb-1">
-                                  Final confirmed duration (min)
-                                </span>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={43200}
-                                  value={draft.finalMinutes}
-                                  onChange={(e) =>
-                                    setDraft((d) => ({ ...d, finalMinutes: e.target.value }))
-                                  }
-                                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums font-semibold"
-                                />
-                              </label>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#5B615C] tabular-nums">
-                              <span>
-                                Original: <strong>{formatRestrictionDuration(suggestion.originalRestrictionMinutes)}</strong> · Goodness suggests:{' '}
-                                <strong>{formatRestrictionDuration(suggestion.suggestedRestrictionMinutes)}</strong>
+                            <label className="block">
+                              <span className="block text-[11px] text-[#5B615C] mb-1">
+                                Duration (minutes)
                               </span>
-                              {suggestion.hasSuggestion && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setDraft((d) => ({
-                                      ...d,
-                                      finalMinutes: String(suggestion.suggestedRestrictionMinutes),
-                                    }))
-                                  }
-                                  className="text-[#1B6F50] font-semibold underline cursor-pointer"
-                                >
-                                  Use suggested ({suggestion.suggestedRestrictionMinutes} min)
-                                </button>
-                              )}
-                            </div>
+                              <input
+                                type="number"
+                                min={1}
+                                max={43200}
+                                value={draft.finalMinutes}
+                                onChange={(e) =>
+                                  setDraft((d) => ({
+                                    ...d,
+                                    originalMinutes: e.target.value,
+                                    finalMinutes: e.target.value,
+                                  }))
+                                }
+                                className="w-48 px-2.5 py-1.5 rounded-lg border border-[#D4CEC2] text-xs tabular-nums font-semibold"
+                              />
+                            </label>
                           </div>
                         )}
 
